@@ -68,9 +68,10 @@ final class ExtensionManager: ObservableObject {
         for dir in dirs {
             let manifestURL = dir.appendingPathComponent("manifest.json")
             guard let data = try? Data(contentsOf: manifestURL),
-                  let manifest = try? ExtensionManifest.parse(data: data, fallbackName: dir.lastPathComponent) else {
+                  let parsed = try? ExtensionManifest.parse(data: data, fallbackName: dir.lastPathComponent) else {
                 continue
             }
+            let manifest = ExtensionManager.localizedManifest(parsed, in: dir)
             let id = dir.lastPathComponent
             let isBundled = id == bundledValeriaId
             let enabled = defaults.object(forKey: enabledKey(id)) as? Bool ?? true
@@ -87,6 +88,53 @@ final class ExtensionManager: ObservableObject {
     }
 
     private func enabledKey(_ id: String) -> String { "masar.extensions.enabled.\(id)" }
+
+    /// Resolves `__MSG_key__` placeholders used by localized Chrome manifests.
+    private static func localizedManifest(_ manifest: ExtensionManifest, in directory: URL) -> ExtensionManifest {
+        let needs = manifest.name.contains("__MSG_") || manifest.description.contains("__MSG_") || (manifest.popupTitle?.contains("__MSG_") ?? false)
+        guard needs else { return manifest }
+        let fm = FileManager.default
+        let localesDir = directory.appendingPathComponent("_locales", isDirectory: true)
+        var locale = manifest.defaultLocale
+        if locale == nil || locale?.isEmpty == true {
+            let available = (try? fm.contentsOfDirectory(atPath: localesDir.path)) ?? []
+            locale = available.contains("en") ? "en" : available.sorted().first
+        }
+        guard let chosen = locale else { return manifest }
+        let messagesURL = localesDir.appendingPathComponent(chosen).appendingPathComponent("messages.json")
+        guard let data = try? Data(contentsOf: messagesURL),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return manifest
+        }
+        var map: [String: String] = [:]
+        for (key, value) in dict {
+            if let entry = value as? [String: Any], let message = entry["message"] as? String {
+                map[key.lowercased()] = message
+            }
+        }
+        func resolve(_ text: String) -> String {
+            guard text.contains("__MSG_"), let regex = try? NSRegularExpression(pattern: "__MSG_([A-Za-z0-9_@]+)__", options: [.caseInsensitive]) else {
+                return text
+            }
+            var out = text
+            let matches = regex.matches(in: out, range: NSRange(location: 0, length: (out as NSString).length))
+            for match in matches.reversed() {
+                let ns = out as NSString
+                let key = ns.substring(with: match.range(at: 1)).lowercased()
+                if let value = map[key] {
+                    out = ns.replacingCharacters(in: match.range, with: value)
+                }
+            }
+            return out
+        }
+        var result = manifest
+        result.name = resolve(manifest.name)
+        result.description = resolve(manifest.description)
+        if let title = manifest.popupTitle {
+            result.popupTitle = resolve(title)
+        }
+        return result
+    }
 
     // MARK: - Bundled sample extension
 
