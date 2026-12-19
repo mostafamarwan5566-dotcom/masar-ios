@@ -221,7 +221,7 @@ final class ExtensionManager: ObservableObject {
 
     // MARK: - Mutations
 
-    func extension(withId id: String) -> InstalledExtension? {
+    func installedExtension(withId id: String) -> InstalledExtension? {
         extensions.first { $0.id == id }
     }
 
