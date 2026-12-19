@@ -1,11 +1,8 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ExtensionsView: View {
     @EnvironmentObject private var controller: BrowserController
     @Environment(\.dismiss) private var dismiss
-    @State private var showFileImporter = false
-    @State private var showFolderImporter = false
     @State private var importAlertTitle = "استيراد إضافة"
     @State private var importAlertMessage: String?
 
@@ -44,12 +41,12 @@ struct ExtensionsView: View {
 
                 Section {
                     Button {
-                        showFileImporter = true
+                        pickExtensionFile()
                     } label: {
                         Label("استيراد ملف إضافة (.zip)", systemImage: "doc.zipper")
                     }
                     Button {
-                        showFolderImporter = true
+                        pickExtensionFolder()
                     } label: {
                         Label("استيراد مجلد إضافة (unpacked)", systemImage: "folder.badge.plus")
                     }
@@ -90,12 +87,12 @@ struct ExtensionsView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button {
-                            showFileImporter = true
+                            pickExtensionFile()
                         } label: {
                             Label("استيراد ملف إضافة (.zip)", systemImage: "doc.zipper")
                         }
                         Button {
-                            showFolderImporter = true
+                            pickExtensionFolder()
                         } label: {
                             Label("استيراد مجلد إضافة", systemImage: "folder.badge.plus")
                         }
@@ -103,20 +100,6 @@ struct ExtensionsView: View {
                         Image(systemName: "plus")
                     }
                 }
-            }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [UTType.data],
-                allowsMultipleSelection: false
-            ) { result in
-                handleImportResult(result)
-            }
-            .fileImporter(
-                isPresented: $showFolderImporter,
-                allowedContentTypes: [UTType.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                handleImportResult(result)
             }
             .alert(importAlertTitle, isPresented: Binding(
                 get: { importAlertMessage != nil },
@@ -133,23 +116,30 @@ struct ExtensionsView: View {
         }
     }
 
-    private func handleImportResult(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
+    private func pickExtensionFile() {
+        DocumentPicker.present(mode: .files, allowsMultiple: false) { urls in
             guard let url = urls.first else { return }
-            controller.importExtension(from: url) { result in
-                switch result {
-                case .success(let ext):
-                    importAlertTitle = "تمت إضافة الإضافة"
-                    importAlertMessage = "تم تثبيت «\(ext.manifest.name)» إصدار \(ext.manifest.version).\nفعّلها من القائمة واستخدمها من زرار الإضافات بعد ما تفتح الموقع المطلوب."
-                case .failure(let error):
-                    importAlertTitle = "تعذّر استيراد الإضافة"
-                    importAlertMessage = error.localizedDescription
-                }
+            importPicked(url)
+        }
+    }
+
+    private func pickExtensionFolder() {
+        DocumentPicker.present(mode: .folder, allowsMultiple: false) { urls in
+            guard let url = urls.first else { return }
+            importPicked(url)
+        }
+    }
+
+    private func importPicked(_ url: URL) {
+        controller.importExtension(from: url) { result in
+            switch result {
+            case .success(let ext):
+                importAlertTitle = "تمت إضافة الإضافة"
+                importAlertMessage = "تم تثبيت «\(ext.manifest.name)» إصدار \(ext.manifest.version).\nفعّلها من القائمة واستخدمها من زرار الإضافات بعد ما تفتح الموقع المطلوب."
+            case .failure(let error):
+                importAlertTitle = "تعذّر استيراد الإضافة"
+                importAlertMessage = error.localizedDescription
             }
-        case .failure(let error):
-            importAlertTitle = "تعذّر فتح الملف"
-            importAlertMessage = error.localizedDescription
         }
     }
 
