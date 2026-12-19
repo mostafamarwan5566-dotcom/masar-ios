@@ -379,7 +379,7 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func openExtension(_ ext: InstalledExtension) {
-        guard let current = manager.extension(withId: ext.id), current.enabled else {
+        guard let current = manager.installedExtension(withId: ext.id), current.enabled else {
             showToast("الإضافة متعطلة.")
             return
         }
@@ -720,7 +720,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
         if context == "content", let webView = webView, let tab = tab(for: webView) {
             sender["tab"] = tabInfo(tab)
             if let url = tab.url { sender["url"] = url.absoluteString }
-        } else if let ext = manager.extension(withId: extId) {
+        } else if let ext = manager.installedExtension(withId: extId) {
             if context == "popup", let path = ext.popupPath {
                 sender["url"] = "\(ExtensionSchemeHandler.scheme)://\(extId)/\(path)"
             } else if context == "background" {
@@ -914,7 +914,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
                 return
             }
             var source: String?
-            if let files = injection["files"] as? [String], !files.isEmpty, let ext = manager.extension(withId: extId) {
+            if let files = injection["files"] as? [String], !files.isEmpty, let ext = manager.installedExtension(withId: extId) {
                 let code = files.compactMap { manager.readTextFile(for: ext, relativePath: $0) }.joined(separator: "\n;\n")
                 if !code.isEmpty { source = code }
             } else if let funcCode = injection["func"] as? String {
@@ -960,7 +960,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
             reply(["ok": true])
 
         case "action.getTitle":
-            let title = actionTitles[extId] ?? manager.extension(withId: extId)?.popupTitle ?? ""
+            let title = actionTitles[extId] ?? manager.installedExtension(withId: extId)?.popupTitle ?? ""
             reply(["title": title])
 
         case "action.setBadgeBackgroundColor", "action.setIcon":

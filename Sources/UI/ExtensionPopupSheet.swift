@@ -5,7 +5,7 @@ struct ExtensionPopupSheet: View {
     @ObservedObject var session: PopupSession
 
     var body: some View {
-        let ext = controller.manager.extension(withId: session.extensionId)
+        let ext = controller.manager.installedExtension(withId: session.extensionId)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 ExtensionIconView(extId: session.extensionId, name: session.title, imageURL: ext?.iconURL, size: 24)

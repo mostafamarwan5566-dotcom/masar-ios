@@ -131,7 +131,7 @@ struct ExtensionsView: View {
                 }
             }
             Toggle("", isOn: Binding(
-                get: { controller.manager.extension(withId: ext.id)?.enabled ?? false },
+                get: { controller.manager.installedExtension(withId: ext.id)?.enabled ?? false },
                 set: { controller.setExtensionEnabled(ext, enabled: $0) }
             ))
             .labelsHidden()
@@ -146,7 +146,7 @@ struct ExtensionDetailView: View {
     @State private var confirmDelete = false
 
     private var ext: InstalledExtension? {
-        controller.manager.extension(withId: extId)
+        controller.manager.installedExtension(withId: extId)
     }
 
     var body: some View {
@@ -184,7 +184,7 @@ struct ExtensionDetailView: View {
                 }
                 .padding(.vertical, 4)
                 Toggle("مفعّلة", isOn: Binding(
-                    get: { controller.manager.extension(withId: ext.id)?.enabled ?? false },
+                    get: { controller.manager.installedExtension(withId: ext.id)?.enabled ?? false },
                     set: { controller.setExtensionEnabled(ext, enabled: $0) }
                 ))
             }

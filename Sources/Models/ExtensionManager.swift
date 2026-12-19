@@ -143,7 +143,7 @@ final class ExtensionManager: ObservableObject {
         let id = bundledValeriaId
         let dest = extensionsDirectory.appendingPathComponent(id, isDirectory: true)
         if fm.fileExists(atPath: dest.path) {
-            if let existing = extension(withId: id) { return existing }
+            if let existing = installedExtension(withId: id) { return existing }
             try? fm.removeItem(at: dest)
         }
         do {
@@ -152,7 +152,7 @@ final class ExtensionManager: ObservableObject {
             let manifest = try ExtensionManifest.parse(data: manifestData, fallbackName: "Valeria Card Market Scraper")
             defaults.set(true, forKey: enabledKey(id))
             reloadFromDisk()
-            return extension(withId: id) ?? InstalledExtension(id: id, directory: dest, manifest: manifest, isBundled: true, enabled: true)
+            return installedExtension(withId: id) ?? InstalledExtension(id: id, directory: dest, manifest: manifest, isBundled: true, enabled: true)
         } catch {
             return nil
         }
@@ -196,7 +196,7 @@ final class ExtensionManager: ObservableObject {
         defaults.set(true, forKey: enabledKey(id))
         storageCache.removeAll()
         reloadFromDisk()
-        guard let installed = extension(withId: id) else {
+        guard let installed = installedExtension(withId: id) else {
             throw ExtensionImportError.copyFailed
         }
         return installed
@@ -226,12 +226,12 @@ final class ExtensionManager: ObservableObject {
     }
 
     func directoryURL(for id: String) -> URL? {
-        guard let ext = extension(withId: id) else { return nil }
+        guard let ext = installedExtension(withId: id) else { return nil }
         return ext.directory
     }
 
     func enabledExtension(withId id: String) -> InstalledExtension? {
-        guard let ext = extension(withId: id), ext.enabled else { return nil }
+        guard let ext = installedExtension(withId: id), ext.enabled else { return nil }
         return ext
     }
 
@@ -247,7 +247,7 @@ final class ExtensionManager: ObservableObject {
     }
 
     func delete(id: String) {
-        guard let ext = extension(withId: id) else { return }
+        guard let ext = installedExtension(withId: id) else { return }
         try? fm.removeItem(at: ext.directory)
         for area in ["local", "sync", "session"] {
             let url = storageFile(extId: id, area: area)
