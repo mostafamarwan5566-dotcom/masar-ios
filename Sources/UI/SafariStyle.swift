@@ -65,6 +65,7 @@ struct ExtensionIconView: View {
     let extId: String
     let name: String
     let imageURL: URL?
+    var uiImage: UIImage? = nil
     var size: CGFloat = 44
 
     private static let palettes: [[Color]] = [
@@ -91,7 +92,11 @@ struct ExtensionIconView: View {
 
     var body: some View {
         Group {
-            if let imageURL = imageURL, let image = UIImage(contentsOfFile: imageURL.path) {
+            if let uiImage = uiImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+            } else if let imageURL = imageURL, let image = UIImage(contentsOfFile: imageURL.path) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()

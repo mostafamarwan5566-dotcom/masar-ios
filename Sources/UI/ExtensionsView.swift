@@ -36,7 +36,7 @@ struct ExtensionsView: View {
                 } header: {
                     Text("الإضافات المثبتة")
                 } footer: {
-                    Text("استخدم المفتاح لتفعيل أو تعطيل الإضافة. التغيير يعيد تحميل الصفحة الحالية فورًا.")
+                    Text("المحرك الرسمي من Apple (WKWebExtension على iOS 18.4+): نفس محرك إضافات سفاري، ويقبل إضافات Chrome/Edge/Safari المتوافقة مع WebExtensions (MV2 و MV3).")
                 }
 
                 Section {
@@ -55,14 +55,14 @@ struct ExtensionsView: View {
                 } header: {
                     Text("إضافة إضافة")
                 } footer: {
-                    Text("اختار ملف .zip فيه manifest.json في الجذر (أو داخل فولدر واحد)، أو اختار فولدر الإضافة نفسه. المحرك يدعم سكربتات المحتوى، النوافذ المنبثقة، chrome.storage، الرسائل (tabs/runtime messaging)، وسكربتات الخلفية.")
+                    Text("اختار ملف .zip فيه manifest.json في الجذر (أو داخل فولدر واحد)، أو اختار فولدر الإضافة نفسه (unpacked). يدعم المحرك سكربتات المحتوى، النوافذ المنبثقة (popup)، صفحات الخيارات، service workers، chrome.storage، tabs/runtime messaging، scripting، declarativeNetRequest وغيرها من واجهات WebExtensions.")
                 }
 
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("دليل سريع")
                             .font(.footnote.weight(.bold))
-                        Text("• بعد التفعيل افتح الموقع المطلوب من شريط العنوان.\n• زرار الإضافات (القطعة) في الشريط السفلي بيفتح النوافذ المنبثقة.\n• لو الإضافة محتاجة reload بعد التفعيل، الصفحة بتترجع تلقائيًا.")
+                        Text("• بعد التفعيل افتح الموقع المطلوب من شريط العنوان.\n• زرار الإضافات (القطعة) في الشريط السفلي بيفتح قائمة الإضافات، واضغط على الإضافة عشان تفتح نافذتها المنبثقة أو تنفّذ إجرائها.\n• الإضافات اللي ليها صفحة خيارات (options) هتتفتح من زرار الإعدادات بتاعها.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -109,12 +109,14 @@ struct ExtensionsView: View {
     }
 
     private func extensionRow(_ ext: InstalledExtension) -> some View {
-        HStack(spacing: 10) {
+        let isLoading = controller.loadingExtensionIds.contains(ext.id)
+        let loadError = controller.extensionLoadErrors[ext.id]
+        return HStack(spacing: 10) {
             NavigationLink {
                 ExtensionDetailView(extId: ext.id)
             } label: {
                 HStack(spacing: 12) {
-                    ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, size: 42)
+                    ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, uiImage: controller.extensionIcons[ext.id], size: 42)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(ext.manifest.name)
@@ -124,7 +126,16 @@ struct ExtensionsView: View {
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
-                        if !ext.manifest.description.isEmpty {
+                        if isLoading {
+                            Text("بيتجهّز…")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                        } else if let loadError = loadError {
+                            Text(loadError)
+                                .font(.caption2)
+                                .foregroundColor(.red)
+                                .lineLimit(2)
+                        } else if !ext.manifest.description.isEmpty {
                             Text(ext.manifest.description)
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -132,6 +143,10 @@ struct ExtensionsView: View {
                         }
                     }
                 }
+            }
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
             }
             Toggle("", isOn: Binding(
                 get: { controller.manager.installedExtension(withId: ext.id)?.enabled ?? false },
@@ -167,10 +182,12 @@ struct ExtensionDetailView: View {
 
     @ViewBuilder
     private func detailContent(_ ext: InstalledExtension) -> some View {
+        let isLoading = controller.loadingExtensionIds.contains(ext.id)
+        let loadError = controller.extensionLoadErrors[ext.id]
         List {
             Section {
                 HStack(spacing: 12) {
-                    ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, size: 54)
+                    ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, uiImage: controller.extensionIcons[ext.id], size: 54)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(ext.manifest.name)
                             .font(.headline.weight(.bold))
@@ -192,10 +209,44 @@ struct ExtensionDetailView: View {
                 ))
             }
 
+            Section("الحالة") {
+                if isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("جاري تجهيز الإضافة…")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                } else if let loadError = loadError {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("تعذّر تحميل الإضافة", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.red)
+                        Text(loadError)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if let runtime = controller.runtimes[ext.id] {
+                    infoRow("المحرك", "WKWebExtension (WebKit)")
+                    infoRow("الصلاحيات الممنوحة", runtime.webExtension.requestedPermissions.isEmpty ? "—" : runtime.webExtension.requestedPermissions.map { $0.rawValue }.sorted().joined(separator: ", "), mono: true)
+                    infoRow("سكربتات محتوى", runtime.webExtension.hasInjectedContent ? "نعم" : "لا")
+                    infoRow("خلفية (Service Worker)", runtime.webExtension.hasBackgroundContent ? "نعم" : "لا")
+                    infoRow("صفحة خيارات", runtime.webExtension.hasOptionsPage ? "متوفرة" : "—")
+                } else if ext.enabled {
+                    Text("لسه مش متحمّلة.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("الإضافة متعطلة.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             Section("معلومات") {
                 infoRow("المعرّف", ext.id, mono: true)
                 infoRow("إصدار المانيفست", "MV\(ext.manifest.manifestVersion)")
-                infoRow("الصلاحيات", ext.manifest.permissions.isEmpty ? "—" : ext.manifest.permissions.joined(separator: ", "), mono: true)
                 infoRow("النافذة المنبثقة", ext.manifest.popupPath ?? "—", mono: true)
                 infoRow("الخلفية", backgroundSummary(ext), mono: true)
             }
@@ -231,11 +282,11 @@ struct ExtensionDetailView: View {
             }
 
             Section {
-                if ext.popupPath != nil || ext.manifest.optionsPath != nil {
+                if ext.popupPath != nil || ext.manifest.hasBackground || ext.manifest.optionsPath != nil {
                     Button {
                         controller.openExtensionFromManager(ext)
                     } label: {
-                        Label("فتح النافذة المنبثقة", systemImage: "rectangle.topthird.inset.filled")
+                        Label("تشغيل الإضافة", systemImage: "play.circle")
                     }
                 }
                 Button(role: .destructive) {

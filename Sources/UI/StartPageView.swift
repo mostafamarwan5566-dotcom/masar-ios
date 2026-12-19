@@ -160,7 +160,7 @@ struct StartPageView: View {
                             controller.openExtension(ext)
                         } label: {
                             HStack(spacing: 10) {
-                                ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, size: 38)
+                                ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, uiImage: controller.extensionIcons[ext.id], size: 38)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(ext.manifest.name)
                                         .font(.subheadline.weight(.semibold))

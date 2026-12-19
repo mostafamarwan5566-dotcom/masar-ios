@@ -1,31 +1,40 @@
 # مسار — Masar Browser (iOS)
 
-Safari-style iOS browser (SwiftUI + WKWebView) with a Chrome/Edge extension runtime.
+Safari-style iOS browser (SwiftUI + WKWebView) with real WebExtension support powered by **Apple's official `WKWebExtension` framework** (iOS 18.4+ / WebKit).
 
 ## Features
 
 - Safari-like UI: bottom glass address bar, favorites start page, tabs overview grid, progress bar, error page, RTL Arabic interface.
-- Tabs: multiple live tabs with back/forward, reload/stop, new tab, close, close all, share links via long press? (standard link preview / target=_blank opens new tab).
-- Search / URL resolution: type a URL or query in the bottom bar (Google search fallback).
-- Extension manager: bundled sample extension, import from Files (`.zip` or unpacked folder with `manifest.json`), enable/disable, delete, details screen.
+- Multiple live tabs, back/forward, reload/stop, new tab, close, close all, popups open in new tabs.
+- Search / URL resolution in the bottom bar (Google search fallback).
+- Extension manager: bundled Valeria sample extension, import from Files (`.zip` or unpacked folder with `manifest.json`), enable/disable, delete, details screen.
 
-## Extension runtime
+## Extension engine (WKWebExtension)
 
-Supported subset of the WebExtensions API (MV2 + MV3 manifests):
+Masar hosts Apple's real WebKit WebExtension runtime — the same extension engine family as Safari on iOS — via `WKWebExtensionController`, `WKWebExtensionContext`, `WKWebExtension`, `WKWebExtensionAction` and the `WKWebExtensionControllerDelegate` / `WKWebExtensionTab` / `WKWebExtensionWindow` protocols.
 
-- `content_scripts`: `matches` / `exclude_matches` (Chrome match patterns including `<all_urls>`), `js`, `css`, `run_at` (`document_start` / `document_end` / `document_idle`), `all_frames`.
-- `action.default_popup` / `browser_action.default_popup` / `options_page`: served from `masar-ext://<id>/...` in an isolated popup sheet.
-- `chrome.storage.local` / `sync` / `session`: `get` (callbacks + promises, strings/arrays/defaults objects), `set`, `remove`, `clear`, and `onChanged` broadcast across content scripts, popup and background.
-- `chrome.tabs`: `query` (active/currentWindow/windowId), `get`, `sendMessage` (callbacks + `chrome.runtime.lastError`), `create`, `update`, `onUpdated/onActivated/onRemoved/onCreated` events.
-- `chrome.runtime`: `sendMessage`, `onMessage` (sync + async `return true` / `sendResponse` + Promise), `getURL`, `getManifest`, `id`, `lastError`, `onInstalled`, `onStartup`.
-- Background: MV2 `background.scripts` / `background.page`, MV3 `background.service_worker` (run in a hidden WKWebView with `importScripts(...)` inlined).
-- `chrome.action` / `browserAction` (`onClicked`, `setTitle`, `setBadgeText`, ...), `scripting.executeScript` / `tabs.executeScript` (basic), `clipboard` bridging, `<a download>` interception in popups, `windows`, `i18n` (from `_locales`), `permissions`, `alarms`, `notifications`, `contextMenus` no-op shims.
+Because WebKit implements the WebExtensions APIs itself, extensions run with genuine browser APIs:
 
-Not supported: Chrome `declarativeNetRequest` / webRequest blocking, real Service Worker lifecycle, Chrome sync across devices, `nativeMessaging`, `chrome.debugger`, remote code execution restrictions (unpacked extensions are loaded as-is).
+- `content_scripts` (match patterns, CSS/JS, run_at, all_frames)
+- `action` / `browser_action` popups (presented using `WKWebExtensionAction.popupViewController`)
+- background pages, MV3 service workers, `importScripts`
+- `browser.*` / `chrome.*` APIs supported by WebKit: `storage`, `tabs`, `windows`, `scripting`, `declarativeNetRequest`, `cookies`, `alarms`, `notifications`, `contextMenus`, `permissions`, `i18n`, `runtime` messaging, `webNavigation`, etc.
+- options pages (presented in a modal navigation controller using `WKWebExtensionContext.webViewConfiguration`)
 
-## Tested extensions
+### Supported manifests
 
-- `valeria-card-scraper` (bundled as a sample, auto-installed on first launch): content script scraping + MutationObserver + clipboard + `chrome.storage.local` + popup (`tabs.query`, `tabs.sendMessage`, re-scan, copy, `.txt` export).
+- MV2 and MV3 unpacked extensions (Chrome / Edge / Safari WebExtensions).
+- Minimum iOS: **18.4** (required for `WKWebExtension`).
+
+### Adding extensions
+
+1. Zip the unpacked extension folder (with `manifest.json` at the zip root or inside a single top-level folder) and transfer it to the iPhone (AirDrop / Files / Tayyer).
+2. Open Masar → الإضافات (puzzle button or start page) → **+** → choose the `.zip` or the folder.
+3. Enable it, open the target website, and tap the extension from the puzzle button menu to open its popup.
+
+### Bundled sample
+
+`Resources/BundledExtensions/valeria-card-scraper` is installed automatically on first launch as a test extension.
 
 ## Build
 

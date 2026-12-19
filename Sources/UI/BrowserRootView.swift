@@ -21,9 +21,6 @@ struct BrowserRootView: View {
         .sheet(isPresented: $controller.showExtensionMenu) {
             ExtensionMenuView().environmentObject(controller)
         }
-        .sheet(item: $controller.popupSession) { session in
-            ExtensionPopupSheet(session: session).environmentObject(controller)
-        }
         .fullScreenCover(isPresented: $controller.showTabSwitcher) {
             TabSwitcherView().environmentObject(controller)
         }
@@ -179,7 +176,7 @@ struct SafariBottomBar: View {
                     action: { controller.extensionMenuTapped() },
                     accessibilityLabel: "الإضافات"
                 )
-                if let badge = controller.actionBadges.values.first {
+                if let badge = controller.currentToolbarBadge {
                     Text(badge)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundColor(.white)

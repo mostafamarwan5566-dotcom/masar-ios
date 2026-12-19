@@ -30,12 +30,12 @@ struct ExtensionMenuView: View {
                             .foregroundColor(.secondary)
                         Text("مفيش إضافات مفعّلة")
                             .font(.subheadline.weight(.bold))
-                        Text("أضف إضافة Chrome/Edge من ملف .zip أو مجلد وشغّلها.")
+                        Text("أضف إضافة Chrome/Edge/Safari من ملف .zip أو مجلد وشغّلها.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                         Button {
-                            openManager()
+                            controller.openManagerFromMenu()
                         } label: {
                             Label("إدارة الإضافات…", systemImage: "gearshape")
                                 .font(.footnote.weight(.bold))
@@ -62,7 +62,7 @@ struct ExtensionMenuView: View {
                     }
 
                     Button {
-                        openManager()
+                        controller.openManagerFromMenu()
                     } label: {
                         Label("إدارة الإضافات…", systemImage: "gearshape")
                             .font(.footnote.weight(.bold))
@@ -86,8 +86,10 @@ struct ExtensionMenuView: View {
     }
 
     private func menuRow(_ ext: InstalledExtension, active: Bool) -> some View {
-        HStack(spacing: 12) {
-            ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, size: 42)
+        let isLoading = controller.loadingExtensionIds.contains(ext.id)
+        let loadError = controller.extensionLoadErrors[ext.id]
+        return HStack(spacing: 12) {
+            ExtensionIconView(extId: ext.id, name: ext.manifest.name, imageURL: ext.iconURL, uiImage: controller.extensionIcons[ext.id], size: 42)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(ext.manifest.name)
@@ -98,14 +100,28 @@ struct ExtensionMenuView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
-                Text(active ? "نشطة على هذه الصفحة" : (ext.manifest.description.isEmpty ? "غير نشطة على هذه الصفحة" : ext.manifest.description))
-                    .font(.caption2)
-                    .foregroundColor(active ? Color(red: 0.16, green: 0.68, blue: 0.42) : .secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                if isLoading {
+                    Text("بيتجهّز…")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                } else if loadError != nil {
+                    Text("تعذّر تحميل الإضافة")
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                } else {
+                    Text(active ? "نشطة على هذه الصفحة" : (ext.manifest.description.isEmpty ? "جاهزة للاستخدام" : ext.manifest.description))
+                        .font(.caption2)
+                        .foregroundColor(active ? Color(red: 0.16, green: 0.68, blue: 0.42) : .secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
             }
             Spacer(minLength: 0)
-            if let badge = controller.actionBadges[ext.id] {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            if let badge = controller.badge(for: ext) {
                 Text(badge)
                     .font(.caption2.weight(.bold))
                     .foregroundColor(.white)
@@ -113,7 +129,7 @@ struct ExtensionMenuView: View {
                     .padding(.vertical, 3)
                     .background(Color.red, in: Capsule())
             }
-            if ext.popupPath != nil {
+            if ext.popupPath != nil || ext.manifest.hasBackground {
                 Image(systemName: "chevron.left")
                     .font(.caption.weight(.bold))
                     .foregroundColor(.secondary)
@@ -122,9 +138,5 @@ struct ExtensionMenuView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func openManager() {
-        controller.openManagerFromMenu()
     }
 }

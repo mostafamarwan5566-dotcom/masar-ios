@@ -1,51 +1,19 @@
 import Combine
-import Foundation
 import SwiftUI
 import UIKit
 import WebKit
 
-final class PopupSession: NSObject, ObservableObject, Identifiable {
-    let id = UUID()
-    let extensionId: String
-    let title: String
-    let webView: WKWebView
-    @Published var contentHeight: CGFloat = 420
-
-    init(extensionId: String, title: String, webView: WKWebView) {
-        self.extensionId = extensionId
-        self.title = title
-        self.webView = webView
-    }
+struct ExtensionRuntime {
+    let id: String
+    let webExtension: WKWebExtension
+    let context: WKWebExtensionContext
 }
 
-final class BackgroundRunner {
-    let webView: WKWebView
-    init(webView: WKWebView) {
-        self.webView = webView
-    }
-}
-
-struct BridgeFailure: Error {
-    let message: String
-    init(_ message: String) {
-        self.message = message
-    }
-}
-
-final class PendingMessage {
-    let completion: (Result<Any?, BridgeFailure>) -> Void
-    let timeout: DispatchWorkItem
-    weak var webView: WKWebView?
-
-    init(completion: @escaping (Result<Any?, BridgeFailure>) -> Void, timeout: DispatchWorkItem, webView: WKWebView?) {
-        self.completion = completion
-        self.timeout = timeout
-        self.webView = webView
-    }
-}
-
+@MainActor
 final class BrowserController: NSObject, ObservableObject {
     let manager = ExtensionManager.shared
+    let wkController = WKWebExtensionController()
+    private(set) var extensionWindow: BrowserWindow?
 
     @Published var tabs: [BrowserTab] = []
     @Published var selectedTabID: Int = 0
@@ -54,26 +22,28 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var showTabSwitcher = false
     @Published var showExtensionsManager = false
     @Published var showExtensionMenu = false
-    @Published var popupSession: PopupSession?
     @Published var toastMessage: String?
     @Published var extensionRevision = 0
-    @Published var actionBadges: [String: String] = [:]
+    @Published var loadingExtensionIds: Set<String> = []
+    @Published var extensionLoadErrors: [String: String] = [:]
+    @Published var extensionIcons: [String: UIImage] = [:]
 
+    private(set) var runtimes: [String: ExtensionRuntime] = [:]
+    private weak var presentedExtensionPopup: UIViewController?
     private var nextTabID = 1
     private var tabCancellables: [Int: AnyCancellable] = [:]
-    private var extensionWorlds: [String: WKContentWorld] = [:]
-    private var pendingMessages: [String: PendingMessage] = [:]
-    private var backgroundRunners: [String: BackgroundRunner] = [:]
-    private var actionTitles: [String: String] = [:]
     private var toastWorkItem: DispatchWorkItem?
+    private var pendingAfterDismiss: PendingAfterDismiss?
 
     override init() {
         super.init()
         manager.reloadFromDisk()
         manager.installBundledValeriaIfNeeded()
         manager.reloadFromDisk()
-        reloadBackgroundExtensions()
+        wkController.delegate = self
+        extensionWindow = BrowserWindow(controller: self)
         _ = newTab(select: true)
+        loadAllExtensions()
     }
 
     // MARK: - Tabs
@@ -91,6 +61,7 @@ final class BrowserController: NSObject, ObservableObject {
 
     @discardableResult
     func newTab(url: URL? = nil, select: Bool = true) -> BrowserTab {
+        let previousSelected = currentTab
         let config = makeConfiguration()
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
@@ -100,12 +71,19 @@ final class BrowserController: NSObject, ObservableObject {
         web.scrollView.keyboardDismissMode = .onDrag
         let tab = BrowserTab(id: nextTabID, webView: web)
         nextTabID += 1
+        tab.controller = self
         tabs.append(tab)
         tabCancellables[tab.id] = tab.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        wkController.didOpenTab(tab)
         if select {
             selectedTabID = tab.id
+            if let previous = previousSelected, previous.id != tab.id {
+                wkController.didDeselectTabs([previous])
+            }
+            wkController.didSelectTabs([tab])
+            wkController.didActivateTab(tab, previousActiveTab: previousSelected)
         }
         if let url = url {
             navigate(tab: tab, to: url)
@@ -114,37 +92,42 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func closeTab(_ tab: BrowserTab) {
+        wkController.didCloseTab(tab, windowIsClosing: false)
         let wasSelected = tab.id == selectedTabID
         let index = tabs.firstIndex(where: { $0.id == tab.id }) ?? 0
         tab.webView.stopLoading()
         tab.webView.navigationDelegate = nil
         tab.webView.uiDelegate = nil
-        tab.webView.configuration.userContentController.removeAllUserScripts()
-        resolvePendingMessages(forWebView: tab.webView, message: "The tab was closed.")
         tabs.removeAll { $0.id == tab.id }
         tabCancellables[tab.id] = nil
         if tabs.isEmpty {
             _ = newTab(select: true)
         } else if wasSelected {
             let newIndex = min(index, tabs.count - 1)
-            selectedTabID = tabs[newIndex].id
+            let next = tabs[newIndex]
+            selectedTabID = next.id
+            wkController.didSelectTabs([next])
+            wkController.didActivateTab(next, previousActiveTab: nil)
         }
     }
 
     func selectTab(_ tab: BrowserTab) {
+        guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        let previous = currentTab
         selectedTabID = tab.id
         showTabSwitcher = false
-    }
-
-    func closeCurrentTab() {
-        guard let tab = currentTab else { return }
-        closeTab(tab)
+        if let previous = previous, previous.id != tab.id {
+            wkController.didDeselectTabs([previous])
+            wkController.didSelectTabs([tab])
+            wkController.didActivateTab(tab, previousActiveTab: previous)
+        }
     }
 
     func closeAllTabs() {
         let existing = tabs
         tabs = []
         for tab in existing {
+            wkController.didCloseTab(tab, windowIsClosing: false)
             tab.webView.stopLoading()
             tab.webView.navigationDelegate = nil
             tab.webView.uiDelegate = nil
@@ -162,15 +145,13 @@ final class BrowserController: NSObject, ObservableObject {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
-        let scheme = ExtensionSchemeHandler()
-        scheme.manager = manager
-        config.setURLSchemeHandler(scheme, forURLScheme: ExtensionSchemeHandler.scheme)
+        config.webExtensionController = wkController
         return config
     }
 
     func navigate(tab: BrowserTab? = nil, to url: URL) {
         guard let target = tab ?? currentTab else { return }
-        if let scheme = url.scheme?.lowercased(), !["http", "https", "file", "masar-ext", "about"].contains(scheme) {
+        if let scheme = url.scheme?.lowercased(), !["http", "https", "file", "about"].contains(scheme) {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             return
         }
@@ -201,14 +182,13 @@ final class BrowserController: NSObject, ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let lower = text.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("masar-ext://") || lower.hasPrefix("about:") || lower.hasPrefix("file:") {
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("about:") || lower.hasPrefix("file:") {
             return URL(string: text)
         }
         if !text.contains(" ") {
             if let comps = URLComponents(string: text), let scheme = comps.scheme?.lowercased(), !scheme.isEmpty {
                 let isHostPort = lower.hasPrefix("localhost:") || scheme.contains(".")
                 if !isHostPort && text.contains("://") == false {
-                    // Handles mailto:, tel:, etc.
                     if let url = URL(string: text) { return url }
                 }
                 if isHostPort {
@@ -258,75 +238,116 @@ final class BrowserController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Extension content script injection
-
-    private func extensionWorld(_ extId: String) -> WKContentWorld {
-        if let existing = extensionWorlds[extId] { return existing }
-        let world = WKContentWorld.world(name: "masar-ext-\(extId)")
-        extensionWorlds[extId] = world
-        return world
+    func reloadCurrentTabIfNeeded() {
+        guard let tab = currentTab, tab.hasPage, let url = tab.url else { return }
+        tab.lastError = nil
+        tab.webView.load(URLRequest(url: url))
     }
 
-    private func installContentScripts(for url: URL, tab: BrowserTab) {
-        let controller = tab.webView.configuration.userContentController
-        controller.removeAllUserScripts()
+    // MARK: - Extensions: runtime lifecycle
 
-        guard let scheme = url.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else {
-            tab.activeExtensionIds = []
-            return
+    func loadAllExtensions() {
+        for ext in manager.enabledExtensions() {
+            loadExtension(ext)
         }
-
-        let plan = ExtensionScriptBuilder.plan(for: url, manager: manager) { [weak self] extId in
-            self?.extensionWorld(extId) ?? WKContentWorld.world(name: "masar-ext-\(extId)")
-        }
-        for extId in plan.extensionIds where !tab.registeredWorlds.contains(extId) {
-            let world = extensionWorld(extId)
-            controller.addScriptMessageHandler(self, contentWorld: world, name: "masarExt")
-            tab.registeredWorlds.insert(extId)
-        }
-        for script in plan.scripts {
-            controller.addUserScript(script)
-        }
-        tab.activeExtensionIds = plan.extensionIds
     }
 
-    // MARK: - Extension management (called from UI)
-
-    func refreshExtensions(reloadPage: Bool = true) {
+    func loadExtension(_ ext: InstalledExtension) {
+        guard runtimes[ext.id] == nil, !loadingExtensionIds.contains(ext.id) else { return }
+        loadingExtensionIds.insert(ext.id)
+        extensionLoadErrors.removeValue(forKey: ext.id)
         extensionRevision += 1
-        reloadBackgroundExtensions()
-        if reloadPage, let tab = currentTab, tab.hasPage, let url = tab.url {
-            tab.lastError = nil
-            tab.webView.load(URLRequest(url: url))
+        let directory = ext.directory
+        let id = ext.id
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                let webExt = try await WKWebExtension(resourceBaseURL: directory)
+                if let installed = self.manager.installedExtension(withId: id), installed.enabled, self.runtimes[id] == nil {
+                    try self.activateRuntime(webExt: webExt, id: id)
+                }
+            } catch {
+                self.extensionLoadErrors[id] = Self.describeExtensionError(error)
+            }
+            self.loadingExtensionIds.remove(id)
+            self.extensionRevision += 1
         }
     }
+
+    private func activateRuntime(webExt: WKWebExtension, id: String) throws {
+        let context = WKWebExtensionContext(for: webExt)
+        for permission in webExt.requestedPermissions {
+            context.setPermissionStatus(.grantedExplicitly, for: permission)
+        }
+        for pattern in webExt.allRequestedMatchPatterns {
+            context.setPermissionStatus(.grantedExplicitly, for: pattern)
+        }
+        try wkController.load(context)
+        runtimes[id] = ExtensionRuntime(id: id, webExtension: webExt, context: context)
+        if let window = extensionWindow {
+            context.didOpenWindow(window)
+            context.didFocusWindow(window)
+            for tab in tabs {
+                context.didOpenTab(tab)
+            }
+            if let current = currentTab {
+                context.didActivateTab(current, previousActiveTab: nil)
+            }
+        }
+        if let icon = webExt.icon(for: CGSize(width: 128, height: 128)) {
+            extensionIcons[id] = icon
+        }
+        reloadCurrentTabIfNeeded()
+    }
+
+    func unloadExtension(id: String) {
+        guard let runtime = runtimes[id] else { return }
+        presentedExtensionPopup?.dismiss(animated: false)
+        presentedExtensionPopup = nil
+        try? wkController.unload(runtime.context)
+        runtimes[id] = nil
+        extensionIcons[id] = nil
+        extensionLoadErrors.removeValue(forKey: id)
+        extensionRevision += 1
+    }
+
+    static func describeExtensionError(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == WKWebExtension.errorDomain,
+           let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return underlying.localizedDescription
+        }
+        return error.localizedDescription
+    }
+
+    // MARK: - Extensions: management actions (called from UI)
 
     func setExtensionEnabled(_ ext: InstalledExtension, enabled: Bool) {
         manager.setEnabled(enabled, for: ext.id)
-        refreshExtensions()
+        extensionRevision += 1
+        if enabled {
+            loadExtension(ext)
+        } else {
+            unloadExtension(id: ext.id)
+            reloadCurrentTabIfNeeded()
+        }
     }
 
     func deleteExtension(_ ext: InstalledExtension) {
-        if popupSession?.extensionId == ext.id {
-            popupSession = nil
-        }
-        managersCleanup(extId: ext.id)
+        presentedExtensionPopup?.dismiss(animated: false)
+        presentedExtensionPopup = nil
+        unloadExtension(id: ext.id)
         manager.delete(id: ext.id)
-        refreshExtensions()
+        extensionRevision += 1
+        reloadCurrentTabIfNeeded()
         showToast("تم حذف \(ext.manifest.name)")
-    }
-
-    private func managersCleanup(extId: String) {
-        actionBadges.removeValue(forKey: extId)
-        actionTitles.removeValue(forKey: extId)
-        backgroundRunners.removeValue(forKey: extId)
-        extensionWorlds.removeValue(forKey: extId)
     }
 
     func importExtension(from url: URL) {
         do {
             let ext = try manager.importExtension(from: url)
-            refreshExtensions()
+            extensionRevision += 1
+            loadExtension(ext)
             showToast("تمت إضافة \(ext.manifest.name) \(ext.manifest.version)")
         } catch {
             showToast(error.localizedDescription)
@@ -335,37 +356,20 @@ final class BrowserController: NSObject, ObservableObject {
 
     func restoreBundledValeria() {
         if let ext = manager.installBundledValeria(force: true) {
-            refreshExtensions()
+            extensionRevision += 1
+            loadExtension(ext)
             showToast("تم تثبيت \(ext.manifest.name) التجريبية")
         } else {
             showToast("الإضافة التجريبية غير متوفرة.")
         }
     }
 
-    func matchedExtensionIds(for url: URL?) -> Set<String> {
-        guard let url = url else { return [] }
-        var result: Set<String> = []
-        for ext in manager.enabledExtensions() {
-            for spec in ext.manifest.contentScripts {
-                let patterns = spec.matches.compactMap { MatchPattern($0) }
-                guard MatchPattern.matchesAny(url, patterns: patterns) else { continue }
-                let excludes = spec.excludeMatches.compactMap { MatchPattern($0) }
-                if MatchPattern.matchesAny(url, patterns: excludes) { continue }
-                result.insert(ext.id)
-                break
-            }
-        }
-        return result
-    }
-
-    // MARK: - Extension menu & popup
+    // MARK: - Extensions: menu, action & popup
 
     private enum PendingAfterDismiss {
         case openExtension(InstalledExtension)
         case openManager
     }
-
-    private var pendingAfterDismiss: PendingAfterDismiss?
 
     func extensionMenuTapped() {
         showExtensionMenu = true
@@ -408,90 +412,82 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func openExtension(_ ext: InstalledExtension) {
-        guard let current = manager.installedExtension(withId: ext.id), current.enabled else {
-            showToast("الإضافة متعطلة.")
+        guard let tab = currentTab else {
+            showToast("مفيش تبويب مفتوح.")
             return
         }
-        if let popupPath = current.popupPath {
-            presentPopup(for: current, path: popupPath)
-        } else if current.manifest.hasBackground, let runner = backgroundRunners[current.id] {
-            let info = currentTab.map { tabInfo($0) } ?? [:]
-            dispatchRawEvent(to: runner.webView, world: .page, payload: ["type": "actionClicked", "tab": info])
-        } else if let options = current.manifest.optionsPath {
-            presentPopup(for: current, path: options)
-        } else {
+        guard let runtime = runtimes[ext.id] else {
+            if loadingExtensionIds.contains(ext.id) {
+                showToast("الإضافة لسه بتتجهز… جرّب تاني بعد لحظة.")
+            } else if let error = extensionLoadErrors[ext.id] {
+                showToast("الإضافة مش اتحمّلت: \(error)")
+            } else {
+                showToast("الإضافة مش مفعّلة.")
+            }
+            return
+        }
+        guard let action = runtime.context.action(for: tab) else {
+            showToast("الإضافة دي مفيهاش نافذة منبثقة أو إجراء.")
+            return
+        }
+        if !action.presentsPopup && !runtime.webExtension.hasBackgroundContent {
             showToast("الإضافة دي مفيهاش نافذة منبثقة.")
+            return
         }
+        runtime.context.performAction(for: tab)
     }
 
-    private func presentPopup(for ext: InstalledExtension, path: String) {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        let scheme = ExtensionSchemeHandler()
-        scheme.manager = manager
-        config.setURLSchemeHandler(scheme, forURLScheme: ExtensionSchemeHandler.scheme)
-        let ucc = WKUserContentController()
-        ucc.addScriptMessageHandler(self, contentWorld: .page, name: "masarExt")
-        let shim = ExtensionScriptBuilder.shimSource(manager: manager, ext: ext, context: "popup")
-        ucc.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-        config.userContentController = ucc
-
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 420), configuration: config)
-        web.isOpaque = false
-        web.backgroundColor = .clear
-        web.scrollView.backgroundColor = .clear
-        web.scrollView.bounces = true
-
-        let session = PopupSession(extensionId: ext.id, title: ext.popupTitle, webView: web)
-        popupSession = session
-
-        let encodedPath = path.split(separator: "/").map { part -> String in
-            String(part).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String(part)
-        }.joined(separator: "/")
-        if let url = URL(string: "\(ExtensionSchemeHandler.scheme)://\(ext.id)/\(encodedPath)") {
-            web.load(URLRequest(url: url))
-        }
+    func badge(for ext: InstalledExtension) -> String? {
+        guard let runtime = runtimes[ext.id], let tab = currentTab else { return nil }
+        guard let badge = runtime.context.action(for: tab)?.badgeText, !badge.isEmpty else { return nil }
+        return badge
     }
 
-    func closePopup(_ session: PopupSession) {
-        if popupSession?.id == session.id {
-            popupSession = nil
-        }
-    }
-
-    // MARK: - Background extensions
-
-    func reloadBackgroundExtensions() {
-        backgroundRunners.removeAll()
-        for ext in manager.enabledExtensions() where ext.manifest.hasBackground {
-            if let runner = makeBackgroundRunner(for: ext) {
-                backgroundRunners[ext.id] = runner
+    var currentToolbarBadge: String? {
+        guard let tab = currentTab else { return nil }
+        for ext in manager.enabledExtensions() {
+            guard let runtime = runtimes[ext.id] else { continue }
+            if let badge = runtime.context.action(for: tab)?.badgeText, !badge.isEmpty {
+                return badge
             }
         }
+        return nil
     }
 
-    private func makeBackgroundRunner(for ext: InstalledExtension) -> BackgroundRunner? {
-        guard let descriptor = ExtensionScriptBuilder.backgroundDescriptor(for: ext, manager: manager) else { return nil }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        let scheme = ExtensionSchemeHandler()
-        scheme.manager = manager
-        if let virtual = descriptor.virtualFile {
-            scheme.virtualFiles[descriptor.path] = virtual
+    func isExtensionActive(on tab: BrowserTab?, ext: InstalledExtension) -> Bool {
+        guard let url = tab?.url else { return false }
+        for spec in ext.manifest.contentScripts {
+            let patterns = spec.matches.compactMap { MatchPattern($0) }
+            guard MatchPattern.matchesAny(url, patterns: patterns) else { continue }
+            let excludes = spec.excludeMatches.compactMap { MatchPattern($0) }
+            if MatchPattern.matchesAny(url, patterns: excludes) { continue }
+            return true
         }
-        config.setURLSchemeHandler(scheme, forURLScheme: ExtensionSchemeHandler.scheme)
-        let ucc = WKUserContentController()
-        ucc.addScriptMessageHandler(self, contentWorld: .page, name: "masarExt")
-        let shim = ExtensionScriptBuilder.shimSource(manager: manager, ext: ext, context: "background")
-        ucc.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-        config.userContentController = ucc
+        return false
+    }
 
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
-        guard let url = URL(string: "\(ExtensionSchemeHandler.scheme)://\(ext.id)/\(descriptor.path)") else { return nil }
-        web.load(URLRequest(url: url))
-        return BackgroundRunner(webView: web)
+    func matchedExtensionIds(for url: URL?) -> Set<String> {
+        guard let url = url else { return [] }
+        var result: Set<String> = []
+        for ext in manager.enabledExtensions() {
+            for spec in ext.manifest.contentScripts {
+                let patterns = spec.matches.compactMap { MatchPattern($0) }
+                guard MatchPattern.matchesAny(url, patterns: patterns) else { continue }
+                let excludes = spec.excludeMatches.compactMap { MatchPattern($0) }
+                if MatchPattern.matchesAny(url, patterns: excludes) { continue }
+                result.insert(ext.id)
+                break
+            }
+        }
+        return result
+    }
+
+    func presentExtensionPage(context: WKWebExtensionContext, url: URL, title: String) {
+        guard let top = topViewController() else { return }
+        let page = ExtensionPageViewController(context: context, url: url, title: title)
+        let nav = UINavigationController(rootViewController: page)
+        nav.modalPresentationStyle = .pageSheet
+        top.present(nav, animated: true)
     }
 
     // MARK: - Toasts & alerts
@@ -506,7 +502,7 @@ final class BrowserController: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: item)
     }
 
-    private func topViewController() -> UIViewController? {
+    func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let windows = scenes.flatMap { $0.windows }
         let window = windows.first { $0.isKeyWindow } ?? windows.first
@@ -576,13 +572,12 @@ extension BrowserController: WKNavigationDelegate {
             }
             if navigationAction.targetFrame?.isMainFrame == true {
                 tab.lastError = nil
-                installContentScripts(for: url, tab: tab)
             }
             decisionHandler(.allow)
             return
         }
 
-        if scheme == ExtensionSchemeHandler.scheme {
+        if scheme == "webkit-extension" {
             decisionHandler(.allow)
             return
         }
@@ -599,6 +594,7 @@ extension BrowserController: WKNavigationDelegate {
         guard let tab = tab(for: webView) else { return }
         tab.isLoading = true
         tab.lastError = nil
+        wkController.didChangeTabProperties([.loading], for: tab)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -609,6 +605,7 @@ extension BrowserController: WKNavigationDelegate {
         } else if tab.url != nil {
             tab.hasPage = true
         }
+        wkController.didChangeTabProperties([.url, .loading], for: tab)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -622,6 +619,7 @@ extension BrowserController: WKNavigationDelegate {
         if let title = webView.title, !title.isEmpty {
             tab.title = title
         }
+        wkController.didChangeTabProperties([.url, .title, .loading], for: tab)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -639,6 +637,7 @@ extension BrowserController: WKNavigationDelegate {
         if ns.domain == "WebKitErrorDomain" && (ns.code == 102 || ns.code == 101) { return }
         tab.isLoading = false
         tab.lastError = error.localizedDescription
+        wkController.didChangeTabProperties([.loading], for: tab)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -671,434 +670,73 @@ extension BrowserController: WKUIDelegate {
     }
 }
 
-// MARK: - Extension bridge (JS <-> native)
+// MARK: - WKWebExtensionControllerDelegate
 
-extension BrowserController: WKScriptMessageHandlerWithReply {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-        guard let body = message.body as? [String: Any],
-              let extId = body["extId"] as? String,
-              let method = body["method"] as? String else {
-            replyHandler(["error": ["message": "Bad bridge request"]], nil)
+extension BrowserController: WKWebExtensionControllerDelegate {
+    func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor context: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
+        if let window = extensionWindow { return [window] }
+        return []
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
+        extensionWindow
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, Error?) -> Void) {
+        let created = newTab(url: configuration.url, select: configuration.shouldBeActive)
+        completionHandler(created, nil)
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, Error?) -> Void) {
+        if let url = configuration.url {
+            _ = newTab(url: url, select: true)
+        }
+        if let window = extensionWindow {
+            completionHandler(window, nil)
+        } else {
+            completionHandler(nil, NSError(domain: WKWebExtension.errorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "No window available."]))
+        }
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        guard let url = context.optionsPageURL else {
+            completionHandler(NSError(domain: WKWebExtension.errorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "No options page available."]))
             return
         }
-        let context = body["context"] as? String ?? "content"
-        let params = body["params"] as? [String: Any] ?? [:]
-        let webView = message.webView
-        let reply: (Any?) -> Void = { result in
-            replyHandler(["result": result ?? NSNull()], nil)
-        }
-        let fail: (String) -> Void = { text in
-            replyHandler(["error": ["message": text]], nil)
-        }
-        handleBridge(method: method, extId: extId, context: context, params: params, webView: webView, reply: reply, fail: fail)
+        presentExtensionPage(context: context, url: url, title: context.webExtension.displayName ?? "الإعدادات")
+        completionHandler(nil)
     }
 
-    private func normalizedArea(_ area: String?) -> String {
-        switch area ?? "local" {
-        case "sync": return "sync"
-        case "session": return "session"
-        default: return "local"
-        }
+    func webExtensionController(_ controller: WKWebExtensionController, promptForPermissions permissions: Set<WKWebExtension.Permission>, in tab: (any WKWebExtensionTab)?, for context: WKWebExtensionContext, completionHandler: @escaping (Set<WKWebExtension.Permission>, Date?) -> Void) {
+        completionHandler(permissions, nil)
     }
 
-    private func intParam(_ value: Any?) -> Int? {
-        if let i = value as? Int { return i }
-        if let n = value as? NSNumber { return n.intValue }
-        if let s = value as? String { return Int(s) }
-        return nil
+    func webExtensionController(_ controller: WKWebExtensionController, promptForPermissionMatchPatterns matchPatterns: Set<WKWebExtension.MatchPattern>, in tab: (any WKWebExtensionTab)?, for context: WKWebExtensionContext, completionHandler: @escaping (Set<WKWebExtension.MatchPattern>, Date?) -> Void) {
+        completionHandler(matchPatterns, nil)
     }
 
-    private func boolParam(_ value: Any?) -> Bool? {
-        if let b = value as? Bool { return b }
-        if let n = value as? NSNumber { return n.boolValue }
-        return nil
+    func webExtensionController(_ controller: WKWebExtensionController, promptForPermissionToAccess urls: Set<URL>, in tab: (any WKWebExtensionTab)?, for context: WKWebExtensionContext, completionHandler: @escaping (Set<URL>, Date?) -> Void) {
+        completionHandler(urls, nil)
     }
 
-    private func tabInfo(_ tab: BrowserTab) -> [String: Any] {
-        let index = tabs.firstIndex(where: { $0.id == tab.id }) ?? 0
-        var info: [String: Any] = [
-            "id": tab.id,
-            "index": index,
-            "windowId": 1,
-            "active": tab.id == selectedTabID,
-            "highlighted": tab.id == selectedTabID,
-            "selected": tab.id == selectedTabID,
-            "incognito": false,
-            "status": tab.isLoading ? "loading" : "complete",
-            "title": tab.title.isEmpty ? (tab.url?.host ?? "") : tab.title,
-        ]
-        if let url = tab.url {
-            info["url"] = url.absoluteString
-        }
-        return info
-    }
-
-    private func queryTabs(_ query: [String: Any]) -> [[String: Any]] {
-        var result = tabs
-        if let active = boolParam(query["active"]) {
-            result = result.filter { ($0.id == selectedTabID) == active }
-        }
-        if let windowId = intParam(query["windowId"]), windowId != 1 {
-            result = []
-        }
-        return result.map { tabInfo($0) }
-    }
-
-    private func senderInfo(context: String, extId: String, webView: WKWebView?) -> [String: Any] {
-        var sender: [String: Any] = ["id": extId]
-        if context == "content", let webView = webView, let tab = tab(for: webView) {
-            sender["tab"] = tabInfo(tab)
-            if let url = tab.url { sender["url"] = url.absoluteString }
-        } else if let ext = manager.installedExtension(withId: extId) {
-            if context == "popup", let path = ext.popupPath {
-                sender["url"] = "\(ExtensionSchemeHandler.scheme)://\(extId)/\(path)"
-            } else if context == "background" {
-                sender["url"] = "\(ExtensionSchemeHandler.scheme)://\(extId)/__background__"
-            }
-        }
-        return sender
-    }
-
-    private func resolveExtensionOrWebURL(_ raw: String, extId: String, context: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("about:") || lower.hasPrefix("file:") {
-            return URL(string: trimmed)
-        }
-        if lower.hasPrefix("\(ExtensionSchemeHandler.scheme)://") {
-            return URL(string: trimmed)
-        }
-        if !trimmed.contains(" ") {
-            // Extension-relative paths (popup/options pages) or hostnames.
-            if trimmed.contains(".") && !trimmed.hasPrefix("/") && !trimmed.hasSuffix(".html") {
-                return URL(string: "https://" + trimmed)
-            }
-            if context != "content" || trimmed.hasSuffix(".html") || trimmed.hasPrefix("/") {
-                var path = trimmed
-                while path.hasPrefix("/") { path.removeFirst() }
-                return URL(string: "\(ExtensionSchemeHandler.scheme)://\(extId)/\(path)")
-            }
-        }
-        return Self.resolveInput(trimmed)
-    }
-
-    private func handleBridge(method: String, extId: String, context: String, params: [String: Any], webView: WKWebView?, reply: @escaping (Any?) -> Void, fail: @escaping (String) -> Void) {
-        switch method {
-        case "log":
-            print("[MasarExt \(extId)] \(params["message"] ?? "")")
-            reply(["ok": true])
-
-        case "storage.get":
-            let keys = params["keys"] as? [String]
-            let data = manager.storageSnapshot(extId: extId, area: params["area"] as? String, keys: keys)
-            reply(["data": data])
-
-        case "storage.set":
-            let items = params["items"] as? [String: Any] ?? [:]
-            let area = params["area"] as? String ?? "local"
-            let changes = manager.storageSet(extId: extId, area: area, items: items)
-            reply(["ok": true])
-            if !changes.isEmpty {
-                broadcastStorageChanged(extId: extId, area: normalizedArea(area), changes: changes)
-            }
-
-        case "storage.remove":
-            let keys = params["keys"] as? [String] ?? []
-            let area = params["area"] as? String ?? "local"
-            let changes = manager.storageRemove(extId: extId, area: area, keys: keys)
-            reply(["ok": true])
-            if !changes.isEmpty {
-                broadcastStorageChanged(extId: extId, area: normalizedArea(area), changes: changes)
-            }
-
-        case "storage.clear":
-            let area = params["area"] as? String ?? "local"
-            let changes = manager.storageClear(extId: extId, area: area)
-            reply(["ok": true])
-            if !changes.isEmpty {
-                broadcastStorageChanged(extId: extId, area: normalizedArea(area), changes: changes)
-            }
-
-        case "tabs.query":
-            let query = params["query"] as? [String: Any] ?? [:]
-            reply(["tabs": queryTabs(query)])
-
-        case "tabs.get":
-            guard let tabId = intParam(params["tabId"]), let tab = tabs.first(where: { $0.id == tabId }) else {
-                fail("No tab with id")
-                return
-            }
-            reply(["tab": tabInfo(tab)])
-
-        case "tabs.sendMessage":
-            guard let tabId = intParam(params["tabId"]), let tab = tabs.first(where: { $0.id == tabId }) else {
-                fail("No tab with id")
-                return
-            }
-            guard manager.enabledExtension(withId: extId) != nil, tab.activeExtensionIds.contains(extId) else {
-                fail("Could not establish connection. Receiving end does not exist.")
-                return
-            }
-            let payload = params["message"] ?? NSNull()
-            let sender = senderInfo(context: context, extId: extId, webView: webView)
-            dispatchRuntimeMessage(
-                webView: tab.webView,
-                world: extensionWorld(extId),
-                extId: extId,
-                message: payload,
-                sender: sender
-            ) { result in
-                switch result {
-                case .success(let response):
-                    reply(["response": response ?? NSNull()])
-                case .failure(let error):
-                    fail(error.message)
-                }
-            }
-
-        case "runtime.sendMessage":
-            let payload = params["message"] ?? NSNull()
-            let sender = senderInfo(context: context, extId: extId, webView: webView)
-            if let runner = backgroundRunners[extId] {
-                dispatchRuntimeMessage(
-                    webView: runner.webView,
-                    world: .page,
-                    extId: extId,
-                    message: payload,
-                    sender: sender
-                ) { result in
-                    switch result {
-                    case .success(let response):
-                        reply(["response": response ?? NSNull()])
-                    case .failure(let error):
-                        fail(error.message)
-                    }
-                }
-                return
-            }
-            if let session = popupSession, session.extensionId == extId, context != "popup" {
-                dispatchRuntimeMessage(
-                    webView: session.webView,
-                    world: .page,
-                    extId: extId,
-                    message: payload,
-                    sender: sender
-                ) { result in
-                    switch result {
-                    case .success(let response):
-                        reply(["response": response ?? NSNull()])
-                    case .failure(let error):
-                        fail(error.message)
-                    }
-                }
-                return
-            }
-            fail("Could not establish connection. Receiving end does not exist.")
-
-        case "messageResponse":
-            if let requestId = params["requestId"] as? String {
-                resolvePending(
-                    requestId: requestId,
-                    response: params["response"],
-                    handled: boolParam(params["handled"]) ?? true
-                )
-            }
-            reply(["ok": true])
-
-        case "tabs.create":
-            let props = params["props"] as? [String: Any] ?? [:]
-            var target: URL?
-            if let raw = props["url"] as? String, !raw.isEmpty {
-                target = resolveExtensionOrWebURL(raw, extId: extId, context: context)
-            }
-            let created = newTab(url: target, select: true)
-            reply(["tab": tabInfo(created)])
-
-        case "tabs.update":
-            let rawTabId = intParam(params["tabId"]) ?? currentTab?.id
-            guard let tabId = rawTabId, let tab = tabs.first(where: { $0.id == tabId }) else {
-                fail("No tab with id")
-                return
-            }
-            let props = params["props"] as? [String: Any] ?? [:]
-            if let raw = props["url"] as? String, !raw.isEmpty, let url = resolveExtensionOrWebURL(raw, extId: extId, context: context) {
-                navigate(tab: tab, to: url)
-            }
-            if boolParam(props["active"]) == true {
-                selectedTabID = tab.id
-            }
-            reply(["tab": tabInfo(tab)])
-
-        case "scripting.executeScript":
-            let injection = params["injection"] as? [String: Any] ?? params
-            let target = injection["target"] as? [String: Any] ?? [:]
-            let rawTabId = intParam(target["tabId"]) ?? currentTab?.id
-            guard let tabId = rawTabId, let tab = tabs.first(where: { $0.id == tabId }) else {
-                fail("No tab with id")
-                return
-            }
-            guard manager.enabledExtension(withId: extId) != nil else {
-                fail("Extension is not enabled")
-                return
-            }
-            var source: String?
-            if let files = injection["files"] as? [String], !files.isEmpty, let ext = manager.installedExtension(withId: extId) {
-                let code = files.compactMap { manager.readTextFile(for: ext, relativePath: $0) }.joined(separator: "\n;\n")
-                if !code.isEmpty { source = code }
-            } else if let funcCode = injection["func"] as? String {
-                let args = injection["args"] as? [Any] ?? []
-                let argsJSON = masarJSONString(args) ?? "[]"
-                source = "(\(funcCode)).apply(null, \(argsJSON))"
-            }
-            guard let js = source, !js.isEmpty else {
-                fail("Nothing to execute")
-                return
-            }
-            let world = extensionWorld(extId)
-            tab.webView.evaluateJavaScript(js, in: nil, in: world) { result in
-                switch result {
-                case .success(let value):
-                    reply(["results": [["result": value]]])
-                case .failure(let error):
-                    fail(error.localizedDescription)
-                }
-            }
-
-        case "clipboard.write":
-            UIPasteboard.general.string = params["text"] as? String ?? ""
-            reply(["ok": true])
-
-        case "clipboard.read":
-            reply(["text": UIPasteboard.general.string ?? ""])
-
-        case "action.setBadgeText":
-            let text = params["text"] as? String ?? ""
-            if text.isEmpty {
-                actionBadges.removeValue(forKey: extId)
-            } else {
-                actionBadges[extId] = text
-            }
-            extensionRevision += 1
-            reply(["ok": true])
-
-        case "action.setTitle":
-            if let title = params["title"] as? String {
-                actionTitles[extId] = title
-            }
-            extensionRevision += 1
-            reply(["ok": true])
-
-        case "action.getTitle":
-            let title = actionTitles[extId] ?? manager.installedExtension(withId: extId)?.popupTitle ?? ""
-            reply(["title": title])
-
-        case "action.setBadgeBackgroundColor", "action.setIcon":
-            reply(["ok": true])
-
-        case "popup.size":
-            if let session = popupSession, let webView = webView, session.webView === webView {
-                let raw = (params["height"] as? NSNumber).map { CGFloat(truncating: $0) } ?? session.contentHeight
-                let clamped = max(140, min(720, raw))
-                if abs(session.contentHeight - clamped) > 1 {
-                    session.contentHeight = clamped
-                }
-            }
-            reply(["ok": true])
-
-        case "download":
-            let filename = params["filename"] as? String ?? "download.bin"
-            let base64 = params["base64"] as? String ?? ""
-            if let url = manager.saveDownload(filename: filename, base64: base64) {
-                reply(["ok": true, "path": url.path])
-                showToast("تم حفظ \(url.lastPathComponent) في الملفات ← مسار ← Downloads")
-            } else {
-                fail("تعذّر حفظ الملف")
-            }
-
-        default:
-            fail("Masar: unsupported API \(method)")
-        }
-    }
-
-    private func dispatchRawEvent(to webView: WKWebView, world: WKContentWorld, payload: [String: Any]) {
-        guard let json = masarJSONString(payload) else { return }
-        let js = "window.__masarExtDispatch && window.__masarExtDispatch(\(json));"
-        webView.evaluateJavaScript(js, in: nil, in: world, completionHandler: nil)
-    }
-
-    private func broadcastStorageChanged(extId: String, area: String, changes: [String: Any]) {
-        let payload: [String: Any] = [
-            "type": "storageChanged",
-            "changes": changes,
-            "area": area,
-        ]
-        let world = extensionWorld(extId)
-        for tab in tabs where tab.activeExtensionIds.contains(extId) {
-            dispatchRawEvent(to: tab.webView, world: world, payload: payload)
-        }
-        if let session = popupSession, session.extensionId == extId {
-            dispatchRawEvent(to: session.webView, world: .page, payload: payload)
-        }
-        if let runner = backgroundRunners[extId] {
-            dispatchRawEvent(to: runner.webView, world: .page, payload: payload)
-        }
-    }
-
-    private func dispatchRuntimeMessage(webView: WKWebView, world: WKContentWorld, extId: String, message: Any, sender: [String: Any], completion: @escaping (Result<Any?, BridgeFailure>) -> Void) {
-        let requestId = UUID().uuidString
-        let payload: [String: Any] = [
-            "type": "runtimeMessage",
-            "message": message,
-            "sender": sender,
-            "requestId": requestId,
-        ]
-        guard let json = masarJSONString(payload) else {
-            completion(.failure(BridgeFailure("Message encoding failed.")))
+    func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action, for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        guard let popup = action.popupViewController else {
+            completionHandler(NSError(domain: WKWebExtension.errorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "Extension popup is unavailable."]))
             return
         }
-        let js = "window.__masarExtDispatch && window.__masarExtDispatch(\(json));"
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.resolvePending(requestId: requestId, response: nil, handled: false, timedOut: true)
-        }
-        pendingMessages[requestId] = PendingMessage(completion: completion, timeout: timeout, webView: webView)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
-        webView.evaluateJavaScript(js, in: nil, in: world) { [weak self] result in
-            if case .failure(let error) = result {
-                self?.resolvePending(
-                    requestId: requestId,
-                    response: nil,
-                    handled: false,
-                    failureMessage: "Could not establish connection. \(error.localizedDescription)"
-                )
+        presentedExtensionPopup = popup
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let top = self.topViewController() else {
+                completionHandler(nil)
+                return
+            }
+            top.present(popup, animated: true) {
+                completionHandler(nil)
             }
         }
     }
 
-    private func resolvePending(requestId: String, response: Any?, handled: Bool, timedOut: Bool = false, failureMessage: String? = nil) {
-        guard let pending = pendingMessages.removeValue(forKey: requestId) else { return }
-        pending.timeout.cancel()
-        if let failureMessage = failureMessage {
-            pending.completion(.failure(BridgeFailure(failureMessage)))
-            return
-        }
-        if timedOut {
-            pending.completion(.failure(BridgeFailure("The message port closed before a response was received.")))
-            return
-        }
-        if !handled {
-            pending.completion(.failure(BridgeFailure("Could not establish connection. Receiving end does not exist.")))
-            return
-        }
-        pending.completion(.success(response))
-    }
-
-    private func resolvePendingMessages(forWebView webView: WKWebView, message: String) {
-        let matching = pendingMessages.filter { $0.value.webView === webView }
-        for (requestId, pending) in matching {
-            pendingMessages.removeValue(forKey: requestId)
-            pending.timeout.cancel()
-            pending.completion(.failure(BridgeFailure(message)))
-        }
+    func webExtensionController(_ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action, forExtensionContext context: WKWebExtensionContext) {
+        extensionRevision += 1
     }
 }
