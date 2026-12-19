@@ -176,7 +176,7 @@ final class ExtensionManager: ObservableObject {
             let unzipDir = tempDir.appendingPathComponent("unzipped", isDirectory: true)
             try fm.createDirectory(at: unzipDir, withIntermediateDirectories: true)
             do {
-                try fm.unzipItem(at: sourceURL, to: unzipDir)
+                try ZipExtractor.extract(zipURL: sourceURL, to: unzipDir)
             } catch {
                 throw ExtensionImportError.unzipFailed
             }

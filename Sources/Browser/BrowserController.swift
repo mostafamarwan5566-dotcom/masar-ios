@@ -927,11 +927,12 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
                 return
             }
             let world = extensionWorld(extId)
-            tab.webView.evaluateJavaScript(js, in: nil, in: world) { value, error in
-                if let error = error {
+            tab.webView.evaluateJavaScript(js, in: nil, in: world) { result in
+                switch result {
+                case .success(let value):
+                    reply(["results": [["result": value]]])
+                case .failure(let error):
                     fail(error.localizedDescription)
-                } else {
-                    reply(["results": [["result": value ?? NSNull()]]])
                 }
             }
 
@@ -1033,8 +1034,8 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
         }
         pendingMessages[requestId] = PendingMessage(completion: completion, timeout: timeout, webView: webView)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
-        webView.evaluateJavaScript(js, in: nil, in: world) { [weak self] _, error in
-            if let error = error {
+        webView.evaluateJavaScript(js, in: nil, in: world) { [weak self] result in
+            if case .failure(let error) = result {
                 self?.resolvePending(
                     requestId: requestId,
                     response: nil,
