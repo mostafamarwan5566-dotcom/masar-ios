@@ -605,7 +605,7 @@ extension BrowserController: WKNavigationDelegate {
         } else if tab.url != nil {
             tab.hasPage = true
         }
-        wkController.didChangeTabProperties([.url, .loading], for: tab)
+        wkController.didChangeTabProperties([.URL, .loading], for: tab)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -619,7 +619,7 @@ extension BrowserController: WKNavigationDelegate {
         if let title = webView.title, !title.isEmpty {
             tab.title = title
         }
-        wkController.didChangeTabProperties([.url, .title, .loading], for: tab)
+        wkController.didChangeTabProperties([.URL, .title, .loading], for: tab)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -688,8 +688,12 @@ extension BrowserController: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, Error?) -> Void) {
-        if let url = configuration.url {
-            _ = newTab(url: url, select: true)
+        if configuration.tabURLs.isEmpty {
+            _ = newTab(select: configuration.shouldBeFocused)
+        } else {
+            for (index, url) in configuration.tabURLs.enumerated() {
+                _ = newTab(url: url, select: index == 0 && configuration.shouldBeFocused)
+            }
         }
         if let window = extensionWindow {
             completionHandler(window, nil)
