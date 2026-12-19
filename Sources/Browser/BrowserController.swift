@@ -25,12 +25,19 @@ final class BackgroundRunner {
     }
 }
 
+struct BridgeFailure: Error {
+    let message: String
+    init(_ message: String) {
+        self.message = message
+    }
+}
+
 final class PendingMessage {
-    let completion: (Result<Any?, String>) -> Void
+    let completion: (Result<Any?, BridgeFailure>) -> Void
     let timeout: DispatchWorkItem
     weak var webView: WKWebView?
 
-    init(completion: @escaping (Result<Any?, String>) -> Void, timeout: DispatchWorkItem, webView: WKWebView?) {
+    init(completion: @escaping (Result<Any?, BridgeFailure>) -> Void, timeout: DispatchWorkItem, webView: WKWebView?) {
         self.completion = completion
         self.timeout = timeout
         self.webView = webView
@@ -817,7 +824,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
                 case .success(let response):
                     reply(["response": response ?? NSNull()])
                 case .failure(let error):
-                    fail(error)
+                    fail(error.message)
                 }
             }
 
@@ -836,7 +843,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
                     case .success(let response):
                         reply(["response": response ?? NSNull()])
                     case .failure(let error):
-                        fail(error)
+                        fail(error.message)
                     }
                 }
                 return
@@ -853,7 +860,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
                     case .success(let response):
                         reply(["response": response ?? NSNull()])
                     case .failure(let error):
-                        fail(error)
+                        fail(error.message)
                     }
                 }
                 return
@@ -908,7 +915,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
             }
             var source: String?
             if let files = injection["files"] as? [String], !files.isEmpty, let ext = manager.extension(withId: extId) {
-                let code = files.compactMap { manager.readTextFile(extension: ext, relativePath: $0) }.joined(separator: "\n;\n")
+                let code = files.compactMap { manager.readTextFile(for: ext, relativePath: $0) }.joined(separator: "\n;\n")
                 if !code.isEmpty { source = code }
             } else if let funcCode = injection["func"] as? String {
                 let args = injection["args"] as? [Any] ?? []
@@ -1008,7 +1015,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
         }
     }
 
-    private func dispatchRuntimeMessage(webView: WKWebView, world: WKContentWorld, extId: String, message: Any, sender: [String: Any], completion: @escaping (Result<Any?, String>) -> Void) {
+    private func dispatchRuntimeMessage(webView: WKWebView, world: WKContentWorld, extId: String, message: Any, sender: [String: Any], completion: @escaping (Result<Any?, BridgeFailure>) -> Void) {
         let requestId = UUID().uuidString
         let payload: [String: Any] = [
             "type": "runtimeMessage",
@@ -1017,7 +1024,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
             "requestId": requestId,
         ]
         guard let json = masarJSONString(payload) else {
-            completion(.failure("Message encoding failed."))
+            completion(.failure(BridgeFailure("Message encoding failed.")))
             return
         }
         let js = "window.__masarExtDispatch && window.__masarExtDispatch(\(json));"
@@ -1042,15 +1049,15 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
         guard let pending = pendingMessages.removeValue(forKey: requestId) else { return }
         pending.timeout.cancel()
         if let failureMessage = failureMessage {
-            pending.completion(.failure(failureMessage))
+            pending.completion(.failure(BridgeFailure(failureMessage)))
             return
         }
         if timedOut {
-            pending.completion(.failure("The message port closed before a response was received."))
+            pending.completion(.failure(BridgeFailure("The message port closed before a response was received.")))
             return
         }
         if !handled {
-            pending.completion(.failure("Could not establish connection. Receiving end does not exist."))
+            pending.completion(.failure(BridgeFailure("Could not establish connection. Receiving end does not exist.")))
             return
         }
         pending.completion(.success(response))
@@ -1061,7 +1068,7 @@ extension BrowserController: WKScriptMessageHandlerWithReply {
         for (requestId, pending) in matching {
             pendingMessages.removeValue(forKey: requestId)
             pending.timeout.cancel()
-            pending.completion(.failure(message))
+            pending.completion(.failure(BridgeFailure(message)))
         }
     }
 }

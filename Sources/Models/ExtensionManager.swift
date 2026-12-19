@@ -260,13 +260,13 @@ final class ExtensionManager: ObservableObject {
 
     // MARK: - Extension files
 
-    func readTextFile(extension ext: InstalledExtension, relativePath: String) -> String? {
-        guard let url = fileURL(extension: ext, relativePath: relativePath) else { return nil }
+    func readTextFile(for ext: InstalledExtension, relativePath: String) -> String? {
+        guard let url = fileURL(for: ext, relativePath: relativePath) else { return nil }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    func fileURL(extension ext: InstalledExtension, relativePath: String) -> URL? {
+    func fileURL(for ext: InstalledExtension, relativePath: String) -> URL? {
         var path = relativePath
         if let q = path.firstIndex(of: "?") { path = String(path[..<q]) }
         if let h = path.firstIndex(of: "#") { path = String(path[..<h]) }

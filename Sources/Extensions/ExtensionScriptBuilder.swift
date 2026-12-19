@@ -71,7 +71,7 @@ enum ExtensionScriptBuilder {
                 let frameOnly = !spec.allFrames
 
                 let jsSource = spec.js
-                    .compactMap { manager.readTextFile(extension: ext, relativePath: $0) }
+                    .compactMap { manager.readTextFile(for: ext, relativePath: $0) }
                     .joined(separator: "\n;\n")
                 if !jsSource.isEmpty {
                     scripts.append(WKUserScript(source: jsSource, injectionTime: timing, forMainFrameOnly: frameOnly, in: world))
@@ -79,7 +79,7 @@ enum ExtensionScriptBuilder {
 
                 if !spec.css.isEmpty {
                     let css = spec.css
-                        .compactMap { manager.readTextFile(extension: ext, relativePath: $0) }
+                        .compactMap { manager.readTextFile(for: ext, relativePath: $0) }
                         .joined(separator: "\n")
                     if !css.isEmpty {
                         let literal = masarJSONLiteral(css)
@@ -111,7 +111,7 @@ enum ExtensionScriptBuilder {
         guard !ext.manifest.backgroundScripts.isEmpty else { return nil }
         var combined = ""
         for rel in ext.manifest.backgroundScripts {
-            if let source = manager.readTextFile(extension: ext, relativePath: rel) {
+            if let source = manager.readTextFile(for: ext, relativePath: rel) {
                 combined += inlineImportScripts(source, ext: ext, manager: manager, depth: 0) + "\n;\n"
             }
         }
@@ -146,7 +146,7 @@ enum ExtensionScriptBuilder {
                 result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
             }
             let rel = ns.substring(with: match.range(at: 1))
-            if let imported = manager.readTextFile(extension: ext, relativePath: rel) {
+            if let imported = manager.readTextFile(for: ext, relativePath: rel) {
                 result += "\n" + inlineImportScripts(imported, ext: ext, manager: manager, depth: depth + 1) + "\n"
             }
             cursor = match.range.location + match.range.length
