@@ -360,20 +360,49 @@ final class BrowserController: NSObject, ObservableObject {
 
     // MARK: - Extension menu & popup
 
+    private enum PendingAfterDismiss {
+        case openExtension(InstalledExtension)
+        case openManager
+    }
+
+    private var pendingAfterDismiss: PendingAfterDismiss?
+
     func extensionMenuTapped() {
         showExtensionMenu = true
     }
 
     func activateExtensionFromMenu(_ ext: InstalledExtension) {
+        pendingAfterDismiss = .openExtension(ext)
         showExtensionMenu = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.openExtension(ext)
-        }
     }
 
     func openExtensionFromManager(_ ext: InstalledExtension) {
+        pendingAfterDismiss = .openExtension(ext)
         showExtensionsManager = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+    }
+
+    func openManagerFromMenu() {
+        pendingAfterDismiss = .openManager
+        showExtensionMenu = false
+    }
+
+    func extensionMenuDismissed() {
+        guard let pending = pendingAfterDismiss else { return }
+        pendingAfterDismiss = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            switch pending {
+            case .openExtension(let ext):
+                self?.openExtension(ext)
+            case .openManager:
+                self?.showExtensionsManager = true
+            }
+        }
+    }
+
+    func extensionsManagerDismissed() {
+        guard case .openExtension(let ext)? = pendingAfterDismiss else { return }
+        pendingAfterDismiss = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.openExtension(ext)
         }
     }

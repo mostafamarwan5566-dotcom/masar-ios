@@ -28,7 +28,11 @@
         return reply ? reply.result : undefined;
       });
     } catch (e) {
-      return Promise.resolve({ error: { message: String(e && e.message ? e.message : e) } });
+      return Promise.resolve().then(function () {
+        var err = new Error(String(e && e.message ? e.message : e));
+        err.__chrome = true;
+        throw err;
+      });
     }
   }
 
@@ -382,10 +386,22 @@
         });
       }
     };
+    var clipAttached = false;
     try {
       Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
-    } catch (e1) {
-      try { navigator.clipboard.writeText = clipboard.writeText; } catch (e2) {}
+      clipAttached = navigator.clipboard === clipboard;
+    } catch (e1) {}
+    if (!clipAttached) {
+      try {
+        Object.defineProperty(Navigator.prototype, 'clipboard', {
+          get: function () { return clipboard; },
+          configurable: true
+        });
+        clipAttached = navigator.clipboard === clipboard;
+      } catch (e2) {}
+    }
+    if (!clipAttached) {
+      try { navigator.clipboard.writeText = clipboard.writeText; } catch (e3) {}
     }
   } catch (e) {}
 
@@ -477,11 +493,17 @@
         }
       } catch (e) {}
       try {
-        var h = Math.max(
-          document.body ? document.body.scrollHeight : 0,
-          document.documentElement ? document.documentElement.scrollHeight : 0,
-          120
-        );
+        var h = 0;
+        if (document.body) {
+          h = Math.max(
+            document.body.scrollHeight,
+            document.body.offsetHeight,
+            Math.ceil(document.body.getBoundingClientRect().height)
+          );
+        } else if (document.documentElement) {
+          h = document.documentElement.scrollHeight;
+        }
+        h = Math.max(h, 120);
         nativeCall('popup.size', { height: h }).catch(function () {});
       } catch (e) {}
     };

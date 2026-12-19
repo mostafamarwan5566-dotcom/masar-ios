@@ -103,6 +103,9 @@ struct ExtensionsView: View {
             }
         }
         .environment(\.layoutDirection, .rightToLeft)
+        .onDisappear {
+            controller.extensionsManagerDismissed()
+        }
     }
 
     private func extensionRow(_ ext: InstalledExtension) -> some View {

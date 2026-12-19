@@ -184,7 +184,7 @@ final class ExtensionManager: ObservableObject {
         }
 
         let manifestData = try Data(contentsOf: root.appendingPathComponent("manifest.json"))
-        let manifest = try ExtensionManifest.parse(data: manifestData, fallbackName: root.lastPathComponent)
+        _ = try ExtensionManifest.parse(data: manifestData, fallbackName: root.lastPathComponent)
 
         let id = ExtensionManager.extensionId(forKey: "imported:" + UUID().uuidString)
         let dest = extensionsDirectory.appendingPathComponent(id, isDirectory: true)

@@ -80,6 +80,9 @@ struct ExtensionMenuView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .onDisappear {
+            controller.extensionMenuDismissed()
+        }
     }
 
     private func menuRow(_ ext: InstalledExtension, active: Bool) -> some View {
@@ -122,9 +125,6 @@ struct ExtensionMenuView: View {
     }
 
     private func openManager() {
-        controller.showExtensionMenu = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            controller.showExtensionsManager = true
-        }
+        controller.openManagerFromMenu()
     }
 }

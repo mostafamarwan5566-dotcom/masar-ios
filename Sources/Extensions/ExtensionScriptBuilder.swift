@@ -13,8 +13,11 @@ struct BackgroundDescriptor {
 
 enum ExtensionScriptBuilder {
     private static var cachedShim: String?
+    /// Optional override used by the macOS WebKit test harness.
+    static var shimOverrideSource: String?
 
     static func shimTemplate() -> String {
+        if let override = shimOverrideSource { return override }
         if let cached = cachedShim { return cached }
         var template = ""
         if let url = Bundle.main.url(forResource: "ext-shim", withExtension: "js", subdirectory: "js"),
@@ -84,7 +87,7 @@ enum ExtensionScriptBuilder {
                     if !css.isEmpty {
                         let literal = masarJSONLiteral(css)
                         let wrapper = """
-                        (function(){try{var s=document.createElement('style');s.setAttribute('data-masar-ext','\(ext.id)');s.textContent=\(literal);(document.head||document.documentElement).appendChild(s);}catch(e){}})();
+                        (function(){try{var inject=function(){try{var s=document.createElement('style');s.setAttribute('data-masar-ext','\(ext.id)');s.textContent=\(literal);(document.head||document.documentElement).appendChild(s);}catch(e){}};if(document.documentElement){inject();}else{document.addEventListener('DOMContentLoaded',inject,{once:true});}}catch(e){}})();
                         """
                         scripts.append(WKUserScript(source: wrapper, injectionTime: timing, forMainFrameOnly: frameOnly, in: world))
                     }
