@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      width: 400px;
+      font: 13px/1.45 system-ui, "Segoe UI", Arial, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+    header { padding: 12px 14px; border-bottom: 1px solid #1e293b; }
+    h1 { margin: 0; font-size: 14px; }
+    .sub { margin-top: 2px; color: #94a3b8; font-size: 11px; }
+    .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #cbd5e1; }
+    input[type="checkbox"] { accent-color: #2563eb; }
+    textarea {
+      width: 100%;
+      height: 180px;
+      box-sizing: border-box;
+      resize: vertical;
+      background: #020617;
+      color: #cbd5e1;
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      padding: 8px;
+      font: 11px/1.5 Consolas, Menlo, monospace;
+      white-space: pre;
+    }
+    .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    button {
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font: 600 12px system-ui, "Segoe UI", Arial, sans-serif;
+      cursor: pointer;
+      background: #334155;
+      color: #e2e8f0;
+    }
+    button.primary { background: #2563eb; color: #fff; }
+    button:hover { filter: brightness(1.1); }
+    .status { color: #94a3b8; font-size: 11px; min-height: 14px; }
+    .status.err { color: #f87171; }
+    .status.ok { color: #34d399; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Valeria Card Market Scraper</h1>
+    <div class="sub">Grabs every raw card row, in order, one per line.</div>
+  </header>
+  <div class="body">
+    <div class="row">
+      <label><input type="checkbox" id="autoCopy" checked /> Auto-copy on updates</label>
+      <span id="count" class="status">0 cards</span>
+    </div>
+    <textarea id="out" readonly spellcheck="false" placeholder="No cards captured yet. Open the Valeria Card Market page."></textarea>
+    <div class="actions">
+      <button id="copyBtn" class="primary">Copy all</button>
+      <button id="rescanBtn">Re-scan</button>
+      <button id="downloadBtn">.txt</button>
+    </div>
+    <div id="status" class="status"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

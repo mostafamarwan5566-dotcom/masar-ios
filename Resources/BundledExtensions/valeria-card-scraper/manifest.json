@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Valeria Card Market Scraper",
+  "version": "1.0.0",
+  "description": "Detects the Valeria Card Market page, extracts every raw card row in DOM order and copies them to the clipboard (one per line).",
+  "permissions": ["storage", "clipboardWrite", "activeTab"],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Valeria Card Scraper",
+    "default_popup": "popup.html"
+  }
+}
