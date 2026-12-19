@@ -38,6 +38,7 @@ struct StartPageView: View {
             VStack(alignment: .leading, spacing: 22) {
                 titleSection
                 favoritesSection
+                downloadsSection
                 extensionsSection
                 tipsSection
             }
@@ -103,6 +104,62 @@ struct StartPageView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
+    }
+
+    @ViewBuilder
+    private var downloadsSection: some View {
+        let files = controller.downloadFiles()
+        if !files.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("التنزيلات")
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(textPrimary)
+                    Spacer()
+                    Text("\(files.count) ملف")
+                        .font(.caption2)
+                        .foregroundColor(textSecondary)
+                }
+                ForEach(Array(files.prefix(5)), id: \.self) { url in
+                    ShareLink(item: url) {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(SafariStyle.accent.opacity(0.13))
+                                Image(systemName: "arrow.down.doc.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(SafariStyle.accent)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(url.lastPathComponent)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(textPrimary)
+                                    .lineLimit(1)
+                                Text(controller.fileSizeText(for: url))
+                                    .font(.caption2)
+                                    .foregroundColor(textSecondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(9)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("اضغط على أي ملف لفتحه أو حفظه في تطبيق الملفات — الملفات كمان موجودة في تطبيق «الملفات» ← مسار ← Downloads.")
+                    .font(.caption2)
+                    .foregroundColor(textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardBackground)
+        }
     }
 
     private var extensionsSection: some View {

@@ -27,8 +27,14 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var loadingExtensionIds: Set<String> = []
     @Published var extensionLoadErrors: [String: String] = [:]
     @Published var extensionIcons: [String: UIImage] = [:]
+    @Published var downloadsRevision = 0
 
     private(set) var runtimes: [String: ExtensionRuntime] = [:]
+    private struct DownloadInfo {
+        let filename: String
+        let destination: URL
+    }
+    private var activeDownloads: [ObjectIdentifier: DownloadInfo] = [:]
     private weak var presentedExtensionPopup: UIViewController?
     private var nextTabID = 1
     private var tabCancellables: [Int: AnyCancellable] = [:]
@@ -559,6 +565,11 @@ extension BrowserController: WKNavigationDelegate {
             return
         }
 
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+
         if ["about", "data", "javascript", "blob"].contains(scheme) {
             decisionHandler(.allow)
             return
@@ -588,6 +599,41 @@ extension BrowserController: WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().contains("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        if !navigationResponse.canShowMIMEType && navigationResponse.isForMainFrame {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+        markDownloadStarted(webView)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+        markDownloadStarted(webView)
+    }
+
+    private func markDownloadStarted(_ webView: WKWebView) {
+        guard let tab = tab(for: webView) else { return }
+        tab.isLoading = false
+        wkController.didChangeTabProperties([.loading], for: tab)
+        if webView.url == nil || webView.url?.absoluteString == "about:blank" {
+            tab.hasPage = false
+            tab.url = nil
+            tab.lastError = nil
+        }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -667,6 +713,86 @@ extension BrowserController: WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         presentJSPrompt(title: webView.url?.host ?? "", message: prompt, defaultText: defaultText, completion: completionHandler)
+    }
+}
+
+// MARK: - Downloads
+
+extension BrowserController: WKDownloadDelegate {
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let dir = downloadsDirectory()
+        let name = Self.sanitizedFilename(suggestedFilename)
+        let destination = Self.uniqueURL(in: dir, name: name)
+        activeDownloads[ObjectIdentifier(download)] = DownloadInfo(filename: destination.lastPathComponent, destination: destination)
+        completionHandler(destination)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let info = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        downloadsRevision += 1
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        showToast("تم تنزيل \(info.filename) — موجود في «التنزيلات»")
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let info = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: info.destination)
+        }
+        downloadsRevision += 1
+        showToast("فشل التنزيل: \(error.localizedDescription)")
+    }
+
+    func download(_ download: WKDownload, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func downloadsDirectory() -> URL {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func downloadFiles() -> [URL] {
+        let fm = FileManager.default
+        let dir = downloadsDirectory()
+        let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        return files.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da > db
+        }
+    }
+
+    func fileSizeText(for url: URL) -> String {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+
+    static func sanitizedFilename(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for bad in ["/", "\\", ":", "\0"] {
+            name = name.replacingOccurrences(of: bad, with: "_")
+        }
+        while name.hasPrefix(".") { name.removeFirst() }
+        if name.isEmpty { name = "download-\(Int(Date().timeIntervalSince1970)).bin" }
+        return String(name.prefix(150))
+    }
+
+    static func uniqueURL(in dir: URL, name: String) -> URL {
+        let fm = FileManager.default
+        let ns = name as NSString
+        let base = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        var candidate = dir.appendingPathComponent(name)
+        var index = 1
+        while fm.fileExists(atPath: candidate.path) {
+            let next = ext.isEmpty ? "\(base) (\(index))" : "\(base) (\(index)).\(ext)"
+            candidate = dir.appendingPathComponent(next)
+            index += 1
+        }
+        return candidate
     }
 }
 

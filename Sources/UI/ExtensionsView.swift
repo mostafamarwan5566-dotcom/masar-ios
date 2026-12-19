@@ -89,7 +89,7 @@ struct ExtensionsView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [UTType.zip, UTType.folder],
+                allowedContentTypes: [UTType.item, UTType.folder],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
