@@ -349,14 +349,16 @@ final class BrowserController: NSObject, ObservableObject {
         showToast("تم حذف \(ext.manifest.name)")
     }
 
-    func importExtension(from url: URL) {
+    func importExtension(from url: URL, completion: ((Result<InstalledExtension, Error>) -> Void)? = nil) {
         do {
             let ext = try manager.importExtension(from: url)
             extensionRevision += 1
             loadExtension(ext)
             showToast("تمت إضافة \(ext.manifest.name) \(ext.manifest.version)")
+            completion?(.success(ext))
         } catch {
             showToast(error.localizedDescription)
+            completion?(.failure(error))
         }
     }
 

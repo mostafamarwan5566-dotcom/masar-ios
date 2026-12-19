@@ -4,7 +4,10 @@ import UniformTypeIdentifiers
 struct ExtensionsView: View {
     @EnvironmentObject private var controller: BrowserController
     @Environment(\.dismiss) private var dismiss
-    @State private var showImporter = false
+    @State private var showFileImporter = false
+    @State private var showFolderImporter = false
+    @State private var importAlertTitle = "استيراد إضافة"
+    @State private var importAlertMessage: String?
 
     private var extensions: [InstalledExtension] {
         controller.manager.extensions
@@ -41,9 +44,14 @@ struct ExtensionsView: View {
 
                 Section {
                     Button {
-                        showImporter = true
+                        showFileImporter = true
                     } label: {
-                        Label("استيراد إضافة (.zip أو مجلد)", systemImage: "folder.badge.plus")
+                        Label("استيراد ملف إضافة (.zip)", systemImage: "doc.zipper")
+                    }
+                    Button {
+                        showFolderImporter = true
+                    } label: {
+                        Label("استيراد مجلد إضافة (unpacked)", systemImage: "folder.badge.plus")
                     }
                     if !extensions.contains(where: { $0.isBundled }) {
                         Button {
@@ -55,7 +63,7 @@ struct ExtensionsView: View {
                 } header: {
                     Text("إضافة إضافة")
                 } footer: {
-                    Text("اختار ملف .zip فيه manifest.json في الجذر (أو داخل فولدر واحد)، أو اختار فولدر الإضافة نفسه (unpacked). يدعم المحرك سكربتات المحتوى، النوافذ المنبثقة (popup)، صفحات الخيارات، service workers، chrome.storage، tabs/runtime messaging، scripting، declarativeNetRequest وغيرها من واجهات WebExtensions.")
+                    Text("• «استيراد ملف إضافة»: اختار ملف .zip من الملفات (يقبل أي ملف، وبعد الاختيار بيتحقق إنه إضافة صالحة).\n• «استيراد مجلد إضافة»: اختار فولدر الإضافة بعد فك الضغط (لازم يكون فيه manifest.json).\nالمحرك الرسمي WKWebExtension من Apple بيدعم سكربتات المحتوى، النوافذ المنبثقة، صفحات الخيارات، service workers، chrome.storage، tabs/runtime messaging، scripting، declarativeNetRequest وغيرها.")
                 }
 
                 Section {
@@ -80,31 +88,68 @@ struct ExtensionsView: View {
                     Button("تم") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showImporter = true
+                    Menu {
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("استيراد ملف إضافة (.zip)", systemImage: "doc.zipper")
+                        }
+                        Button {
+                            showFolderImporter = true
+                        } label: {
+                            Label("استيراد مجلد إضافة", systemImage: "folder.badge.plus")
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
             .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [UTType.item, UTType.folder],
+                isPresented: $showFileImporter,
+                allowedContentTypes: [UTType.data],
                 allowsMultipleSelection: false
             ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        controller.importExtension(from: url)
-                    }
-                case .failure(let error):
-                    controller.showToast("مقدرتش أفتح الملف: \(error.localizedDescription)")
-                }
+                handleImportResult(result)
+            }
+            .fileImporter(
+                isPresented: $showFolderImporter,
+                allowedContentTypes: [UTType.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImportResult(result)
+            }
+            .alert(importAlertTitle, isPresented: Binding(
+                get: { importAlertMessage != nil },
+                set: { if !$0 { importAlertMessage = nil } }
+            )) {
+                Button("تمام", role: .cancel) { importAlertMessage = nil }
+            } message: {
+                Text(importAlertMessage ?? "")
             }
         }
         .environment(\.layoutDirection, .rightToLeft)
         .onDisappear {
             controller.extensionsManagerDismissed()
+        }
+    }
+
+    private func handleImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            controller.importExtension(from: url) { result in
+                switch result {
+                case .success(let ext):
+                    importAlertTitle = "تمت إضافة الإضافة"
+                    importAlertMessage = "تم تثبيت «\(ext.manifest.name)» إصدار \(ext.manifest.version).\nفعّلها من القائمة واستخدمها من زرار الإضافات بعد ما تفتح الموقع المطلوب."
+                case .failure(let error):
+                    importAlertTitle = "تعذّر استيراد الإضافة"
+                    importAlertMessage = error.localizedDescription
+                }
+            }
+        case .failure(let error):
+            importAlertTitle = "تعذّر فتح الملف"
+            importAlertMessage = error.localizedDescription
         }
     }
 
