@@ -40,22 +40,23 @@ enum ZipExtractor {
         if entries.isEmpty {
             throw ZipError.notAZip
         }
-        let destStd = destination.standardizedFileURL.path
         let maxTotal: Int64 = 512 * 1024 * 1024
         var totalWritten: Int64 = 0
 
         for entry in entries {
             let cleanName = entry.name.replacingOccurrences(of: "\\", with: "/")
             let isDirectory = cleanName.hasSuffix("/")
-            let components = cleanName.split(separator: "/").map(String.init)
+            let components = cleanName.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
             if components.isEmpty { continue }
             if components.contains("..") || cleanName.hasPrefix("/") || cleanName.hasPrefix("__MACOSX/") || components.last == ".DS_Store" {
                 continue
             }
             guard let fileData = try payload(for: entry, in: data) else { continue }
+            // Components are validated above (no "..", no leading slash), so
+            // appending them keeps every write strictly inside `destination`.
+            // (Avoid `standardizedFileURL` prefix checks: on iOS they can
+            // resolve existing directories differently from new files.)
             let target = components.reduce(destination) { $0.appendingPathComponent($1) }
-            let targetPath = target.standardizedFileURL.path
-            guard targetPath == destStd || targetPath.hasPrefix(destStd + "/") else { continue }
             if isDirectory {
                 try? fm.createDirectory(at: target, withIntermediateDirectories: true)
                 continue
