@@ -2,16 +2,16 @@ import CryptoKit
 import Foundation
 
 enum ExtensionImportError: LocalizedError {
-    case noManifest
-    case unzipFailed
+    case noManifest(String)
+    case unzipFailed(String)
     case copyFailed
 
     var errorDescription: String? {
         switch self {
-        case .noManifest:
-            return "مفيش ملف manifest.json جوه الإضافة المختارة."
-        case .unzipFailed:
-            return "مقدرتش أفك ضغط ملف الـ zip."
+        case .noManifest(let detail):
+            return "مفيش ملف manifest.json جوه الإضافة المختارة." + (detail.isEmpty ? "" : "\n\(detail)")
+        case .unzipFailed(let detail):
+            return "مقدرتش أفك ضغط ملف الإضافة." + (detail.isEmpty ? "" : "\n\(detail)")
         case .copyFailed:
             return "مقدرتش أنسخ ملفات الإضافة."
         }
@@ -182,23 +182,35 @@ final class ExtensionManager: ObservableObject {
         let scoped = sourceURL.startAccessingSecurityScopedResource()
         defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
 
-        let isDirectory = (try? sourceURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let tempDir = fm.temporaryDirectory.appendingPathComponent("masar-import-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempDir) }
 
-        let root: URL
-        if isDirectory {
-            root = try locateExtensionRoot(in: sourceURL)
-        } else {
-            let unzipDir = tempDir.appendingPathComponent("unzipped", isDirectory: true)
-            try fm.createDirectory(at: unzipDir, withIntermediateDirectories: true)
-            do {
-                try ZipExtractor.extract(zipURL: sourceURL, to: unzipDir)
-            } catch {
-                throw ExtensionImportError.unzipFailed
+        var notes: [String] = []
+        let sourceIsDirectory = isDirectoryURL(sourceURL)
+        var foundRoot: URL?
+
+        if sourceIsDirectory {
+            foundRoot = findManifestDirectory(in: sourceURL, depth: 3)
+            if foundRoot == nil {
+                let children = visibleChildren(of: sourceURL)
+                notes.append("المجلد المختار «\(sourceURL.lastPathComponent)» مفيش فيه manifest.json — المحتويات: \(describe(children))")
+                // The system picker (asCopy) can wrap picked files in a temporary folder.
+                if children.count == 1, let only = children.first, !isDirectoryURL(only) {
+                    if only.lastPathComponent.lowercased() != "manifest.json" {
+                        foundRoot = try unzipToManifestRoot(zipURL: only, tempDir: tempDir, notes: &notes)
+                    }
+                }
             }
-            root = try locateExtensionRoot(in: unzipDir)
+        } else {
+            if sourceURL.lastPathComponent.lowercased() == "manifest.json" {
+                throw ExtensionImportError.noManifest("اختر ملف .zip أو مجلد الإضافة نفسه، مش manifest.json لوحده.")
+            }
+            foundRoot = try unzipToManifestRoot(zipURL: sourceURL, tempDir: tempDir, notes: &notes)
+        }
+
+        guard let root = foundRoot else {
+            throw ExtensionImportError.noManifest(notes.joined(separator: "\n"))
         }
 
         let manifestData = try Data(contentsOf: root.appendingPathComponent("manifest.json"))
@@ -219,21 +231,60 @@ final class ExtensionManager: ObservableObject {
         return installed
     }
 
-    private func locateExtensionRoot(in directory: URL) throws -> URL {
+    private func isDirectoryURL(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+            return isDirectory.boolValue
+        }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+    }
+
+    private func visibleChildren(of directory: URL) -> [URL] {
+        let children = (try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return children.filter { url in
+            let name = url.lastPathComponent
+            return name != "__MACOSX" && !name.hasPrefix(".") && name != ".DS_Store"
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    private func findManifestDirectory(in directory: URL, depth: Int) -> URL? {
         if fm.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) {
             return directory
         }
-        let children = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-        let folders = children.filter { url in
-            let name = url.lastPathComponent
-            if name == "__MACOSX" || name.hasPrefix(".") { return false }
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            return isDir && fm.fileExists(atPath: url.appendingPathComponent("manifest.json").path)
+        guard depth > 0 else { return nil }
+        for child in visibleChildren(of: directory) where isDirectoryURL(child) {
+            if let found = findManifestDirectory(in: child, depth: depth - 1) {
+                return found
+            }
         }
-        if let first = folders.first {
-            return first
+        return nil
+    }
+
+    private func unzipToManifestRoot(zipURL: URL, tempDir: URL, notes: inout [String]) throws -> URL? {
+        let unzipDir = tempDir.appendingPathComponent("unzipped-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: unzipDir, withIntermediateDirectories: true)
+        do {
+            try ZipExtractor.extract(zipURL: zipURL, to: unzipDir)
+        } catch {
+            throw ExtensionImportError.unzipFailed("الملف المختار: «\(zipURL.lastPathComponent)» — تأكد إنه ملف ZIP صالح.")
         }
-        throw ExtensionImportError.noManifest
+        if let found = findManifestDirectory(in: unzipDir, depth: 3) {
+            return found
+        }
+        let children = visibleChildren(of: unzipDir)
+        notes.append("الملف «\(zipURL.lastPathComponent)» اتفك لكن مفيش manifest.json في جذره — أول العناصر: \(describe(children))")
+        return nil
+    }
+
+    private func describe(_ urls: [URL]) -> String {
+        if urls.isEmpty { return "فاضي" }
+        let names = urls.prefix(6).map { $0.lastPathComponent + (isDirectoryURL($0) ? "/" : "") }
+        let suffix = urls.count > 6 ? " … (\(urls.count) عنصر)" : ""
+        return names.joined(separator: "، ") + suffix
     }
 
     // MARK: - Mutations
