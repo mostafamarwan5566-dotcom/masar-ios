@@ -48,6 +48,9 @@ struct WebViewHost: UIViewRepresentable {
 
     func updateUIView(_ container: ContainerView, context: Context) {
         if webView.superview !== container {
+            for subview in container.subviews where subview !== webView {
+                subview.removeFromSuperview()
+            }
             webView.removeFromSuperview()
             container.addSubview(webView)
             webView.translatesAutoresizingMaskIntoConstraints = false

@@ -36,6 +36,7 @@ final class BrowserController: NSObject, ObservableObject {
     }
     private var activeDownloads: [ObjectIdentifier: DownloadInfo] = [:]
     private weak var presentedExtensionPopup: UIViewController?
+    private var extensionActionGeneration = 0
     private var nextTabID = 1
     private var tabCancellables: [Int: AnyCancellable] = [:]
     private var toastWorkItem: DispatchWorkItem?
@@ -453,7 +454,36 @@ final class BrowserController: NSObject, ObservableObject {
             showToast("الإضافة دي مفيهاش نافذة منبثقة.")
             return
         }
+        let generation = extensionActionGeneration
         runtime.context.performAction(for: tab)
+        guard !action.presentsPopup else { return }
+        // Extensions without a default_popup (e.g. Dot Bypasser) react to the
+        // action click from their background script, usually by opening an
+        // extension page in a new tab. If WebKit/WebExtension doesn't deliver
+        // that (or the background doesn't open anything), fall back to opening
+        // the extension's options page after a short grace period.
+        let existingTabIDs = Set(tabs.map { $0.id })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, self.extensionActionGeneration == generation else { return }
+            let openedExtensionTab = self.tabs.contains { candidate in
+                guard !existingTabIDs.contains(candidate.id) else { return false }
+                return candidate.url?.scheme?.lowercased() == "webkit-extension"
+            }
+            if openedExtensionTab { return }
+            if let optionsURL = runtime.context.optionsPageURL {
+                self.openExtensionPage(runtime: runtime, url: optionsURL)
+            } else if runtime.webExtension.hasBackgroundContent {
+                self.showToast("الإضافة دي مفيهاش صفحة تفتح.")
+            }
+        }
+    }
+
+    private func openExtensionPage(runtime: ExtensionRuntime, url: URL) {
+        if let config = runtime.context.webViewConfiguration {
+            _ = newTab(url: url, select: true, configuration: config)
+        } else {
+            presentExtensionPage(context: runtime.context, url: url, title: runtime.webExtension.displayName ?? "الإضافة")
+        }
     }
 
     func badge(for ext: InstalledExtension) -> String? {
@@ -823,15 +853,25 @@ extension BrowserController: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, Error?) -> Void) {
+        extensionActionGeneration += 1
         let url = configuration.url
-        let extConfig = (url?.scheme?.lowercased() == "webkit-extension")
-            ? (context.webViewConfiguration ?? extensionConfiguration(for: url))
-            : nil
-        let created = newTab(url: url, select: configuration.shouldBeActive, configuration: extConfig)
+        if let url = url, url.scheme?.lowercased() == "webkit-extension" {
+            let extConfig = context.webViewConfiguration ?? extensionConfiguration(for: url)
+            if let extConfig = extConfig {
+                let created = newTab(url: url, select: configuration.shouldBeActive, configuration: extConfig)
+                completionHandler(created, nil)
+            } else {
+                presentExtensionPage(context: context, url: url, title: context.webExtension.displayName ?? "الإضافة")
+                completionHandler(nil, nil)
+            }
+            return
+        }
+        let created = newTab(url: url, select: configuration.shouldBeActive)
         completionHandler(created, nil)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, Error?) -> Void) {
+        extensionActionGeneration += 1
         if configuration.tabURLs.isEmpty {
             _ = newTab(select: configuration.shouldBeFocused)
         } else {
@@ -850,6 +890,7 @@ extension BrowserController: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        extensionActionGeneration += 1
         guard let url = context.optionsPageURL else {
             completionHandler(NSError(domain: WKWebExtension.errorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "No options page available."]))
             return
@@ -871,6 +912,7 @@ extension BrowserController: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action, for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        extensionActionGeneration += 1
         guard let popup = action.popupViewController else {
             completionHandler(NSError(domain: WKWebExtension.errorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "Extension popup is unavailable."]))
             return
