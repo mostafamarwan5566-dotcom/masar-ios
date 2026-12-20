@@ -389,7 +389,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
     // MARK: - Naming helpers
 
-    static func sanitizedFilename(_ raw: String) -> String {
+    nonisolated static func sanitizedFilename(_ raw: String) -> String {
         var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for bad in ["/", "\\", ":", "\0"] {
             name = name.replacingOccurrences(of: bad, with: "_")
@@ -399,7 +399,7 @@ final class DownloadManager: NSObject, ObservableObject {
         return String(name.prefix(150))
     }
 
-    static func cleanedName(_ raw: String) -> String {
+    nonisolated static func cleanedName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains(":") || trimmed == "." || trimmed == ".." {
@@ -408,7 +408,7 @@ final class DownloadManager: NSObject, ObservableObject {
         return String(trimmed.prefix(150))
     }
 
-    static func uniqueURL(in directory: URL, name: String) -> URL {
+    nonisolated static func uniqueURL(in directory: URL, name: String) -> URL {
         let fm = FileManager.default
         let ns = name as NSString
         let base = ns.deletingPathExtension
