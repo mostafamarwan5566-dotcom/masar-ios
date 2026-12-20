@@ -310,4 +310,46 @@ final class ExtensionManager: ObservableObject {
         defaults.removeObject(forKey: enabledKey(id))
         extensions.removeAll { $0.id == id }
     }
+
+    // MARK: - Exporting
+
+    enum ExportError: LocalizedError {
+        case missing
+        case empty
+        case writeFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missing: return "الإضافة مش موجودة."
+            case .empty: return "مجلد الإضافة فاضي."
+            case .writeFailed(let detail): return "تعذّر إنشاء ملف التصدير: \(detail)"
+            }
+        }
+    }
+
+    /// Zips an installed extension so it can be shared/kept as a backup and
+    /// imported again on any device.
+    func exportExtension(id: String) throws -> URL {
+        guard let ext = installedExtension(withId: id) else { throw ExportError.missing }
+        let children = visibleChildren(of: ext.directory)
+        guard !children.isEmpty else { throw ExportError.empty }
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let exportsDir = docs.appendingPathComponent("Exports", isDirectory: true)
+        try? fm.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+        var base = ext.manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for bad in ["/", "\\", ":", "\0"] {
+            base = base.replacingOccurrences(of: bad, with: "-")
+        }
+        if base.isEmpty { base = "extension" }
+        let version = ext.manifest.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = version.isEmpty ? base : "\(base)-\(version)"
+        let destination = DownloadManager.uniqueURL(in: exportsDir, name: "\(stem).zip")
+        do {
+            try ZipWriter.zip(items: children, to: destination, password: nil)
+        } catch {
+            try? fm.removeItem(at: destination)
+            throw ExportError.writeFailed(error.localizedDescription)
+        }
+        return destination
+    }
 }

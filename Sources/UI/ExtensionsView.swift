@@ -197,6 +197,7 @@ struct ExtensionDetailView: View {
     @EnvironmentObject private var controller: BrowserController
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
+    @State private var shareItem: ShareItem?
 
     private var ext: InstalledExtension? {
         controller.manager.installedExtension(withId: extId)
@@ -324,6 +325,13 @@ struct ExtensionDetailView: View {
                         Label("تشغيل الإضافة", systemImage: "play.circle")
                     }
                 }
+                Button {
+                    if let url = controller.exportExtension(ext) {
+                        shareItem = ShareItem(items: [url])
+                    }
+                } label: {
+                    Label("تصدير الإضافة (ZIP)", systemImage: "square.and.arrow.up")
+                }
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
@@ -332,6 +340,9 @@ struct ExtensionDetailView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .sheet(item: $shareItem) { item in
+            ActivityShareView(items: item.items)
+        }
         .confirmationDialog("حذف \(ext.manifest.name)؟", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("حذف", role: .destructive) {
                 controller.deleteExtension(ext)

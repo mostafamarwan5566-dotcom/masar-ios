@@ -21,6 +21,12 @@ struct BrowserRootView: View {
         .sheet(isPresented: $controller.showExtensionMenu) {
             ExtensionMenuView().environmentObject(controller)
         }
+        .sheet(isPresented: $controller.showDownloads) {
+            DownloadsView(manager: controller.downloadManager).environmentObject(controller)
+        }
+        .sheet(isPresented: $controller.showHistory) {
+            HistoryView().environmentObject(controller)
+        }
         .fullScreenCover(isPresented: $controller.showTabSwitcher) {
             TabSwitcherView().environmentObject(controller)
         }
@@ -154,7 +160,7 @@ struct SafariBottomBar: View {
     }
 
     private var idleBar: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 1) {
             SafariIconButton(
                 systemName: "chevron.backward",
                 action: { controller.goBack() },
@@ -188,13 +194,65 @@ struct SafariBottomBar: View {
                 }
             }
 
+            ZStack(alignment: .topTrailing) {
+                Menu {
+                    Button {
+                        controller.setNightMode(!controller.nightModeEnabled)
+                    } label: {
+                        Label(
+                            controller.nightModeEnabled ? "إيقاف الوضع الليلي" : "الوضع الليلي",
+                            systemImage: controller.nightModeEnabled ? "moon.fill" : "moon"
+                        )
+                    }
+                    Button {
+                        controller.setAdBlockEnabled(!controller.adBlockEnabled)
+                    } label: {
+                        Label(
+                            controller.adBlockEnabled ? "إيقاف مانع الإعلانات" : "تشغيل مانع الإعلانات",
+                            systemImage: controller.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash"
+                        )
+                    }
+                    Divider()
+                    Button {
+                        controller.showDownloads = true
+                    } label: {
+                        Label("التنزيلات", systemImage: "arrow.down.circle")
+                    }
+                    Button {
+                        controller.showHistory = true
+                    } label: {
+                        Label("سجل التصفح", systemImage: "clock.arrow.circlepath")
+                    }
+                    Divider()
+                    Button {
+                        controller.savePageAsPDF()
+                    } label: {
+                        Label("حفظ الصفحة PDF", systemImage: "doc.richtext")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(Color.primary.opacity(0.85))
+                        .frame(width: 34, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("الأدوات")
+                if controller.nightModeEnabled {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -2, y: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+
             SafariIconButton(
                 systemName: "square.on.square",
                 action: { controller.showTabSwitcher = true },
                 accessibilityLabel: "التبويبات"
             )
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(

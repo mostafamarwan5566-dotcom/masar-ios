@@ -28,19 +28,40 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var extensionLoadErrors: [String: String] = [:]
     @Published var extensionIcons: [String: UIImage] = [:]
     @Published var downloadsRevision = 0
+    @Published var nightModeEnabled: Bool = UserDefaults.standard.bool(forKey: "masar.nightMode.enabled")
+    @Published var adBlockEnabled: Bool = AdBlocker.shared.isEnabled
+    @Published var showDownloads = false
+    @Published var showHistory = false
+    @Published var isSavingPDF = false
 
+    let downloadManager = DownloadManager()
+    let history = HistoryStore.shared
     private(set) var runtimes: [String: ExtensionRuntime] = [:]
-    private struct DownloadInfo {
-        let filename: String
-        let destination: URL
-    }
-    private var activeDownloads: [ObjectIdentifier: DownloadInfo] = [:]
     private weak var presentedExtensionPopup: UIViewController?
     private var extensionActionGeneration = 0
     private var nextTabID = 1
     private var tabCancellables: [Int: AnyCancellable] = [:]
+    private var controllerCancellables = Set<AnyCancellable>()
     private var toastWorkItem: DispatchWorkItem?
     private var pendingAfterDismiss: PendingAfterDismiss?
+
+    static let nightModeStyleID = "__masar_night_mode__"
+    private static let nightModeUserScriptSource = """
+    (function(){
+      var id='__masar_night_mode__';
+      if (document.getElementById(id)) return;
+      var style=document.createElement('style');
+      style.id=id;
+      style.textContent='html{filter:invert(1) hue-rotate(180deg) !important;background-color:#0d0d0d !important}img,video,picture,canvas,iframe,svg,image{filter:invert(1) hue-rotate(180deg) !important}';
+      (document.head||document.documentElement).appendChild(style);
+    })();
+    """
+    private static let nightModeRemoveSource = """
+    (function(){
+      var old=document.getElementById('__masar_night_mode__');
+      if (old) old.remove();
+    })();
+    """
 
     override init() {
         super.init()
@@ -49,8 +70,23 @@ final class BrowserController: NSObject, ObservableObject {
         manager.reloadFromDisk()
         wkController.delegate = self
         extensionWindow = BrowserWindow(controller: self)
+        downloadManager.resumeWebViewProvider = { [weak self] in
+            self?.currentTab?.webView ?? self?.tabs.first?.webView
+        }
+        downloadManager.onEvent = { [weak self] message in
+            self?.showToast(message)
+            self?.downloadsRevision += 1
+        }
+        downloadManager.$completedRevision
+            .sink { [weak self] _ in self?.downloadsRevision += 1 }
+            .store(in: &controllerCancellables)
         _ = newTab(select: true)
         loadAllExtensions()
+        AdBlocker.shared.prepare { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshAdBlockRules(reload: false)
+            }
+        }
     }
 
     // MARK: - Tabs
@@ -164,7 +200,102 @@ final class BrowserController: NSObject, ObservableObject {
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         config.webExtensionController = wkController
+        let contentController = WKUserContentController()
+        if adBlockEnabled, let list = AdBlocker.shared.ruleList {
+            contentController.add(list)
+        }
+        if nightModeEnabled {
+            contentController.addUserScript(WKUserScript(source: Self.nightModeUserScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        config.userContentController = contentController
         return config
+    }
+
+    // MARK: - Night mode & ad blocker
+
+    func setNightMode(_ enabled: Bool) {
+        nightModeEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "masar.nightMode.enabled")
+        for tab in tabs {
+            let controller = tab.webView.configuration.userContentController
+            controller.removeAllUserScripts()
+            if enabled {
+                controller.addUserScript(WKUserScript(source: Self.nightModeUserScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            }
+            applyNightMode(to: tab, enabled: enabled)
+        }
+        showToast(enabled ? "تم تشغيل الوضع الليلي" : "تم إيقاف الوضع الليلي")
+    }
+
+    private func applyNightMode(to tab: BrowserTab, enabled: Bool) {
+        let url = tab.webView.url?.absoluteString ?? ""
+        guard url.hasPrefix("http://") || url.hasPrefix("https://") else { return }
+        tab.webView.evaluateJavaScript(enabled ? Self.nightModeUserScriptSource : Self.nightModeRemoveSource, completionHandler: nil)
+    }
+
+    func setAdBlockEnabled(_ enabled: Bool) {
+        adBlockEnabled = enabled
+        AdBlocker.shared.isEnabled = enabled
+        AdBlocker.shared.prepare { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshAdBlockRules(reload: true)
+                self?.showToast(enabled ? "تم تشغيل مانع الإعلانات" : "تم إيقاف مانع الإعلانات")
+            }
+        }
+    }
+
+    private func refreshAdBlockRules(reload: Bool) {
+        let list = adBlockEnabled ? AdBlocker.shared.ruleList : nil
+        for tab in tabs {
+            let controller = tab.webView.configuration.userContentController
+            controller.removeAllContentRuleLists()
+            if let list = list {
+                controller.add(list)
+            }
+        }
+        if reload {
+            reloadCurrentTabIfNeeded()
+        }
+    }
+
+    // MARK: - Save page as PDF
+
+    func savePageAsPDF() {
+        guard let tab = currentTab, tab.hasPage else {
+            showToast("مفيش صفحة مفتوحة لحفظها.")
+            return
+        }
+        guard !isSavingPDF else { return }
+        isSavingPDF = true
+        showToast("جاري حفظ الصفحة PDF…")
+        let webView = tab.webView
+        let config = WKPDFConfiguration()
+        webView.createPDF(configuration: config) { [weak self] result in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.isSavingPDF = false
+                switch result {
+                case .success(let data):
+                    let dir = self.downloadsDirectory()
+                    let rawTitle = tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let base = rawTitle.isEmpty ? (tab.url?.host ?? "صفحة") : rawTitle
+                    var name = Self.sanitizedFilename(base)
+                    if !name.lowercased().hasSuffix(".pdf") {
+                        name += ".pdf"
+                    }
+                    let destination = Self.uniqueURL(in: dir, name: name)
+                    do {
+                        try data.write(to: destination, options: .atomic)
+                        self.downloadsRevision += 1
+                        self.showToast("تم حفظ الصفحة في التنزيلات: \(destination.lastPathComponent)")
+                    } catch {
+                        self.showToast("تعذّر حفظ PDF: \(error.localizedDescription)")
+                    }
+                case .failure(let error):
+                    self.showToast("تعذّر حفظ PDF: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     func navigate(tab: BrowserTab? = nil, to url: URL) {
@@ -659,12 +790,12 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        downloadManager.register(download: download, sourceURL: download.originalRequest?.url ?? download.originalRequest?.url)
         markDownloadStarted(webView)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
+        downloadManager.register(download: download, sourceURL: download.originalRequest?.url ?? download.originalRequest?.url)
         markDownloadStarted(webView)
     }
 
@@ -709,6 +840,12 @@ extension BrowserController: WKNavigationDelegate {
             tab.title = title
         }
         wkController.didChangeTabProperties([.URL, .title, .loading], for: tab)
+        if let url = tab.url {
+            HistoryStore.shared.record(url: url, title: tab.title)
+        }
+        if nightModeEnabled {
+            applyNightMode(to: tab, enabled: true)
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -760,36 +897,9 @@ extension BrowserController: WKUIDelegate {
     }
 }
 
-// MARK: - Downloads
+// MARK: - Downloads helpers
 
-extension BrowserController: WKDownloadDelegate {
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        let dir = downloadsDirectory()
-        let name = Self.sanitizedFilename(suggestedFilename)
-        let destination = Self.uniqueURL(in: dir, name: name)
-        activeDownloads[ObjectIdentifier(download)] = DownloadInfo(filename: destination.lastPathComponent, destination: destination)
-        completionHandler(destination)
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let info = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        downloadsRevision += 1
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast("تم تنزيل \(info.filename) — موجود في «التنزيلات»")
-    }
-
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let info = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) {
-            try? FileManager.default.removeItem(at: info.destination)
-        }
-        downloadsRevision += 1
-        showToast("فشل التنزيل: \(error.localizedDescription)")
-    }
-
-    func download(_ download: WKDownload, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        completionHandler(.performDefaultHandling, nil)
-    }
-
+extension BrowserController {
     func downloadsDirectory() -> URL {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -799,19 +909,24 @@ extension BrowserController: WKDownloadDelegate {
     }
 
     func downloadFiles() -> [URL] {
-        let fm = FileManager.default
-        let dir = downloadsDirectory()
-        let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        return files.sorted { a, b in
-            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return da > db
-        }
+        downloadManager.completedFiles().map { $0.url }
     }
 
     func fileSizeText(for url: URL) -> String {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        downloadManager.fileSizeText(for: url)
+    }
+
+    // MARK: - Extension export
+
+    func exportExtension(_ ext: InstalledExtension) -> URL? {
+        do {
+            let url = try manager.exportExtension(id: ext.id)
+            showToast("تم تجهيز \(url.lastPathComponent) للتصدير")
+            return url
+        } catch {
+            showToast("تعذّر تصدير الإضافة: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     static func sanitizedFilename(_ raw: String) -> String {

@@ -116,6 +116,11 @@ struct StartPageView: View {
                         .font(.headline.weight(.bold))
                         .foregroundColor(textPrimary)
                     Spacer()
+                    Button("إدارة") {
+                        controller.showDownloads = true
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SafariStyle.accent)
                     Text("\(files.count) ملف")
                         .font(.caption2)
                         .foregroundColor(textSecondary)
@@ -151,7 +156,7 @@ struct StartPageView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Text("اضغط على أي ملف لفتحه أو حفظه في تطبيق الملفات — الملفات كمان موجودة في تطبيق «الملفات» ← مسار ← Downloads.")
+                Text("اضغط «إدارة» لإيقاف/استكمال التحميل أو إعادة تسمية الملفات. الملفات كمان موجودة في تطبيق «الملفات» ← مسار ← Downloads.")
                     .font(.caption2)
                     .foregroundColor(textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
