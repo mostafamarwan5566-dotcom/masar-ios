@@ -140,18 +140,21 @@ enum ZipWriter {
                 var flags: UInt16 = 0x0800
                 var compressedSize = size32
                 var encryptedHeader = Data()
+                var cryptoState: ZipEncryption.ZipCryptoState?
                 if let pw = passwordValue {
                     let checkByte = UInt8((crc >> 24) & 0xFF)
-                    encryptedHeader = ZipEncryption.zipCryptoHeader(password: pw, checkByte: checkByte)
+                    var state = ZipEncryption.ZipCryptoState(password: pw)
+                    encryptedHeader = ZipEncryption.zipCryptoHeader(checkByte: checkByte, state: &state)
+                    cryptoState = state
                     flags = 0x0801
                     compressedSize = size32 + UInt32(encryptedHeader.count)
                 }
                 let header = localHeader(nameData: nameData, flags: flags, method: 0, dosTime: dosTime, dosDate: dosDate, crc: crc, compressedSize: compressedSize, uncompressedSize: size32)
                 try write(header, to: handle, offset: &offset)
                 try write(nameData, to: handle, offset: &offset)
-                if let pw = passwordValue {
+                if let state = cryptoState {
                     try write(encryptedHeader, to: handle, offset: &offset)
-                    try streamEncryptedFile(item.sourceURL, password: pw, to: handle, offset: &offset)
+                    try streamEncryptedFile(item.sourceURL, state: state, to: handle, offset: &offset)
                 } else {
                     try streamFile(item.sourceURL, to: handle, offset: &offset)
                 }
@@ -309,7 +312,7 @@ enum ZipWriter {
         }
     }
 
-    private static func streamEncryptedFile(_ url: URL, password: String, to handle: FileHandle, offset: inout UInt64) throws {
+    private static func streamEncryptedFile(_ url: URL, state initial: ZipEncryption.ZipCryptoState, to handle: FileHandle, offset: inout UInt64) throws {
         let source: FileHandle
         do {
             source = try FileHandle(forReadingFrom: url)
@@ -317,7 +320,7 @@ enum ZipWriter {
             throw ZipWriterError.cannotRead(url.lastPathComponent)
         }
         defer { try? source.close() }
-        var state = ZipEncryption.ZipCryptoState(password: password)
+        var state = initial
         while true {
             let chunk: Data?
             do {

@@ -118,12 +118,13 @@ final class AdBlocker {
         ]
         var rules: [[String: Any]] = []
         var seen = Set<String>()
+        let subresourceTypes = ["image", "style-sheet", "script", "font", "media", "raw", "svg-document", "popup", "ping", "other"]
         for domain in domains where seen.insert(domain).inserted {
-            let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
             rules.append([
                 "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?\(escaped)([/:]|$)",
-                    "url-filter-is-case-sensitive": false,
+                    "url-filter": ".*",
+                    "if-domain": ["*\(domain)", domain],
+                    "resource-type": subresourceTypes,
                 ],
                 "action": ["type": "block"],
             ])

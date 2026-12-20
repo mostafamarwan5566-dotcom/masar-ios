@@ -85,6 +85,12 @@ enum ZipEncryption {
 
     static func zipCryptoHeader(password: String, checkByte: UInt8) -> Data {
         var state = ZipCryptoState(password: password)
+        return zipCryptoHeader(checkByte: checkByte, state: &state)
+    }
+
+    /// Encrypts the 12-byte ZipCrypto header and advances `state` so the same
+    /// state can continue encrypting the file payload that follows.
+    static func zipCryptoHeader(checkByte: UInt8, state: inout ZipCryptoState) -> Data {
         var plain = Data(count: 11)
         for i in 0..<11 {
             plain[i] = UInt8.random(in: 0...255)
