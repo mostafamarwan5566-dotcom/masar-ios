@@ -208,7 +208,8 @@ struct SafariBottomBar: View {
         let tab = controller.currentTab
         let hasPage = tab?.hasPage ?? false
         let host = tab?.displayHost ?? ""
-        let isSecure = tab?.url?.scheme?.lowercased() == "https"
+        let scheme = tab?.url?.scheme?.lowercased() ?? ""
+        let isSecure = scheme == "https" || scheme == "webkit-extension"
         return HStack(spacing: 6) {
             Button {
                 controller.beginEditingAddress()

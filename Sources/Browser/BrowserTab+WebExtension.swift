@@ -49,6 +49,13 @@ extension BrowserTab: WKWebExtensionTab {
     }
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        if url.scheme?.lowercased() == "webkit-extension" {
+            // Regular tab configurations cannot load extension pages; show
+            // them in a dedicated extension-page web view instead.
+            controller?.presentExtensionPage(context: context, url: url, title: context.webExtension.displayName ?? "الإضافة")
+            completionHandler(nil)
+            return
+        }
         controller?.navigate(tab: self, to: url)
         completionHandler(nil)
     }

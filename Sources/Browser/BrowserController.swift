@@ -66,9 +66,9 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     @discardableResult
-    func newTab(url: URL? = nil, select: Bool = true) -> BrowserTab {
+    func newTab(url: URL? = nil, select: Bool = true, configuration: WKWebViewConfiguration? = nil) -> BrowserTab {
         let previousSelected = currentTab
-        let config = makeConfiguration()
+        let config = configuration ?? makeConfiguration()
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -144,6 +144,17 @@ final class BrowserController: NSObject, ObservableObject {
 
     // MARK: - Navigation
 
+    /// Returns the extension-page web view configuration (required to load
+    /// `webkit-extension://` pages) for the owning extension of `url`.
+    private func extensionConfiguration(for url: URL?) -> WKWebViewConfiguration? {
+        guard let url = url, url.scheme?.lowercased() == "webkit-extension" else { return nil }
+        let host = url.host
+        for runtime in runtimes.values where runtime.context.baseURL.host == host {
+            return runtime.context.webViewConfiguration
+        }
+        return nil
+    }
+
     func makeConfiguration() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
@@ -157,7 +168,7 @@ final class BrowserController: NSObject, ObservableObject {
 
     func navigate(tab: BrowserTab? = nil, to url: URL) {
         guard let target = tab ?? currentTab else { return }
-        if let scheme = url.scheme?.lowercased(), !["http", "https", "file", "about"].contains(scheme) {
+        if let scheme = url.scheme?.lowercased(), !["http", "https", "file", "about", "webkit-extension"].contains(scheme) {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             return
         }
@@ -700,7 +711,8 @@ extension BrowserController: WKNavigationDelegate {
 extension BrowserController: WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
-            _ = newTab(url: url, select: true)
+            let extConfig = url.scheme?.lowercased() == "webkit-extension" ? extensionConfiguration(for: url) : nil
+            _ = newTab(url: url, select: true, configuration: extConfig)
         }
         return nil
     }
@@ -811,7 +823,11 @@ extension BrowserController: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, Error?) -> Void) {
-        let created = newTab(url: configuration.url, select: configuration.shouldBeActive)
+        let url = configuration.url
+        let extConfig = (url?.scheme?.lowercased() == "webkit-extension")
+            ? (context.webViewConfiguration ?? extensionConfiguration(for: url))
+            : nil
+        let created = newTab(url: url, select: configuration.shouldBeActive, configuration: extConfig)
         completionHandler(created, nil)
     }
 
@@ -820,7 +836,10 @@ extension BrowserController: WKWebExtensionControllerDelegate {
             _ = newTab(select: configuration.shouldBeFocused)
         } else {
             for (index, url) in configuration.tabURLs.enumerated() {
-                _ = newTab(url: url, select: index == 0 && configuration.shouldBeFocused)
+                let extConfig = (url.scheme?.lowercased() == "webkit-extension")
+                    ? (context.webViewConfiguration ?? extensionConfiguration(for: url))
+                    : nil
+                _ = newTab(url: url, select: index == 0 && configuration.shouldBeFocused, configuration: extConfig)
             }
         }
         if let window = extensionWindow {
